@@ -525,10 +525,13 @@ def inventory():
     # Totals checked in / out per stock line (in its unit: pieces or boxes), from the movement history.
     moved={(iid,d):int(q or 0) for iid,d,q in db.session.query(StockMovement.item_id,StockMovement.direction,db.func.sum(StockMovement.quantity)).group_by(StockMovement.item_id,StockMovement.direction).all()}
     # Items still in boxes that are in stock (full boxes + what is left in opened ones).
-    box_items={iid:int(n or 0) for iid,n in db.session.query(StockCode.item_id,db.func.sum(StockCode.items_left)).filter(StockCode.status=="in").group_by(StockCode.item_id).all()}
+    box_items={iid:(int(n or 0),int(count or 0)) for iid,n,count in db.session.query(StockCode.item_id,db.func.sum(StockCode.items_left),db.func.count(StockCode.id)).filter(StockCode.status=="in").group_by(StockCode.item_id).all()}
     for i in items:
         i._opened=by_item.get(i.id); i._in=moved.get((i.id,"in"),0); i._out=moved.get((i.id,"out"),0)
-        i._items=(box_items.get(i.id,i.quantity*(i.items_per_box or 1)) if i.unit=="box" else i.quantity)
+        if i.unit=="box":
+            coded_items,coded_boxes=box_items.get(i.id,(0,0))
+            i._items=coded_items+max(0,i.quantity-coded_boxes)*(i.items_per_box or 1)
+        else: i._items=i.quantity
     return jsonify(items=[item_json(i) for i in items])
 @app.post("/api/inventory")
 @permission_required("inventory")
@@ -620,6 +623,37 @@ def checkin_scan():
     db.session.add_all(StockCode(code=c,item_id=item.id,movement_id=m.id,created_by=m.created_by,status="in",items_left=per_box or 1) for c in codes)
     audit(f"Checked in {len(codes)} {UNITS[unit]} of {product.name} from {supplier}","InventoryItem",item.id); db.session.commit()
     return jsonify(item=item_json(item),movement=movement_json(m),added=len(codes),before=before,after=item.quantity),201
+@app.post("/api/inventory/checkin-quantity")
+@permission_required("inventory")
+def checkin_quantity():
+    """Check In a product by entering the number of pieces or boxes received."""
+    data=body()
+    product=db.session.get(Product,num(data,"product_id",0) or 0)
+    if not product: raise BadRequest("Choose a product from the list.")
+    unit=text(data,"unit")
+    if unit not in UNITS: raise BadRequest("Choose Pieces or Boxes.")
+    quantity=num(data,"quantity")
+    if quantity<1: raise BadRequest("Quantity must be at least 1.")
+    supplier=required(data,"supplier","Supplier")
+    per_box=None
+    if unit=="box":
+        per_box=num(data,"items_per_box",None)
+        if not per_box or per_box<1: raise BadRequest("Enter how many items are in each box.")
+    item=InventoryItem.query.filter_by(product_id=product.id,unit=unit).first()
+    if item and unit=="box" and item.items_per_box not in (None,per_box):
+        raise BadRequest(f"{product.name} already has {item.items_per_box} items per box. Use the same box size.")
+    if not item:
+        item=InventoryItem(sku=f"P{product.id}-{'BOX' if unit=='box' else 'PCS'}",name=product.name+(" (box)" if unit=="box" else ""),category=product.product_type,device_category="Other",supplier=supplier,quantity=0,product_id=product.id,unit=unit,
+            cost_price=product.purchase_price*(per_box or 1),selling_price=product.selling_price*(per_box or 1))
+        db.session.add(item); db.session.flush()
+    before=item.quantity
+    item.supplier=supplier
+    if unit=="box": item.items_per_box=per_box
+    note=f"{supplier} · {quantity} {UNITS[unit]}"+(f" × {per_box} per box = {quantity*per_box} items" if unit=="box" else "")
+    movement=move_stock(item,"in",quantity,"Received from supplier",note)
+    audit(f"Checked in {quantity} {UNITS[unit]} of {product.name} from {supplier}","InventoryItem",item.id)
+    db.session.commit()
+    return jsonify(item=item_json(item),movement=movement_json(movement),added=quantity,before=before,after=item.quantity),201
 def code_out_info(sc):
     """What a scanned code is, for Check Out (price per item comes from the product's selling price)."""
     it=sc.item; pr=db.session.get(Product,it.product_id) if it.product_id else None
@@ -641,7 +675,7 @@ def sale_json(sa): return {"id":sa.id,"number":f"RC{sa.id:05d}","purpose":sa.pur
 @app.post("/api/sales")
 @permission_required("inventory")
 def create_sale():
-    """Check Out by scanning: takes the scanned pieces / boxes / items out of stock and makes a receipt."""
+    """Check Out counted product quantities or scanned codes and make a receipt."""
     data=body(); purpose=text(data,"purpose")
     if purpose not in ("sale","repair"): raise BadRequest("Choose Sale or Repair.")
     service=None
@@ -655,6 +689,27 @@ def create_sale():
         customer_name=text(data,"customer_name")[:120],customer_phone=text(data,"customer_phone")[:40],payment_method=text(data,"payment_method")[:40] or "Cash",created_by=current_user().full_name)
     db.session.add(sale); db.session.flush(); number=f"RC{sale.id:05d}"
     for raw in lines_in:
+        if raw.get("item_id") is not None:
+            item=db.session.get(InventoryItem,num(raw,"item_id",0) or 0)
+            if not item or not item.product_id: raise BadRequest("Choose a product that is in stock.")
+            product=db.session.get(Product,item.product_id)
+            if not product: raise BadRequest("The selected product no longer exists.")
+            stock_qty=num(raw,"quantity")
+            if stock_qty<1: raise BadRequest(f"Enter a quantity for {product.name}.")
+            if stock_qty>item.quantity: raise BadRequest(f"Only {item.quantity} {UNITS.get(item.unit,'pieces')} of {product.name} in stock.")
+            if item.unit=="box":
+                items_per_box=item.items_per_box or 1
+                qty=stock_qty*items_per_box
+                what=f"{product.name} — {stock_qty} {'box' if stock_qty==1 else 'boxes'}"
+            else:
+                qty=stock_qty
+                what=product.name
+                items_per_box=1
+            price_per_item=item.selling_price//items_per_box
+            cost_per_item=item.cost_price//items_per_box
+            move_stock(item,"out",stock_qty,reason,f"{number} · {purpose}")
+            sale.lines.append(SaleLine(item_id=item.id,description=what,quantity=qty,unit_price=price_per_item,unit_cost=cost_per_item,amount=qty*price_per_item,device_serial=str(raw.get("device_serial") or "").strip()[:120] or None))
+            continue
         code=str(raw.get("code") or "").strip()
         if not code: raise BadRequest("A line has no code.")
         if code.lower() in seen: raise BadRequest(f"{code} is scanned twice.")

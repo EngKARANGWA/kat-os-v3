@@ -22,9 +22,7 @@ import { cn } from "@/lib/utils";
 import type { Branch, InventoryItem, Product, Sale, StockMovement } from "@/lib/types";
 
 type Movements = { movements: StockMovement[]; check_in_reasons: string[]; check_out_reasons: string[] };
-// scan = product Check In by scanning; in = quick check-in by SKU (stock items not linked to a product)
-// scan / scanOut = by scanning product codes; in / out = quick by SKU (stock items not linked to a product)
-type Open = { kind: "scan"; productId?: number; unit?: "piece" | "box" } | { kind: "scanOut" } | { kind: "in" | "out" | "add"; sku?: string } | null;
+type Open = { kind: "productIn"; productId?: number; unit?: "piece" | "box" } | { kind: "productOut"; itemId?: number } | { kind: "in" | "out" | "add"; sku?: string } | null;
 
 /** "5 pieces", "3 boxes · 20/box" */
 const qtyText = (i: InventoryItem) =>
@@ -72,11 +70,11 @@ export default function InventoryPage() {
     <>
       <PageHeader
         title="Inventory"
-        description="Check stock in and out by scanning. Items at or below the reorder level are flagged."
+        description="Check products in or out by entering the number of pieces or boxes. Items at or below the reorder level are flagged."
         action={
           data && (
             <div className="flex flex-wrap gap-2">
-              <Button size="lg" variant="outline" className="border-emerald-600/40 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800" onClick={() => setOpen({ kind: "scan" })}>
+              <Button size="lg" variant="outline" className="border-emerald-600/40 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800" onClick={() => setOpen({ kind: "productIn" })}>
                 <ArrowDownToLine />
                 Check In
               </Button>
@@ -84,7 +82,7 @@ export default function InventoryPage() {
                 <Plus />
                 Add Stock
               </Button>
-              <Button size="lg" variant="outline" className="border-amber-600/40 text-amber-700 hover:bg-amber-50 hover:text-amber-800" onClick={() => setOpen({ kind: "scanOut" })}>
+              <Button size="lg" variant="outline" className="border-amber-600/40 text-amber-700 hover:bg-amber-50 hover:text-amber-800" onClick={() => setOpen({ kind: "productOut" })}>
                 <ArrowUpFromLine />
                 Check Out
               </Button>
@@ -169,11 +167,11 @@ export default function InventoryPage() {
                         header: "",
                         cell: (i) => (
                           <div className="flex justify-end gap-1.5">
-                            <Button variant="outline" aria-label={`Check in ${i.name}`} onClick={() => setOpen(i.product_id ? { kind: "scan", productId: i.product_id, unit: i.unit } : { kind: "in", sku: i.sku })}>
+                            <Button variant="outline" aria-label={`Check in ${i.name}`} onClick={() => setOpen(i.product_id ? { kind: "productIn", productId: i.product_id, unit: i.unit } : { kind: "in", sku: i.sku })}>
                               <ArrowDownToLine className="text-emerald-700" />
                               In
                             </Button>
-                            <Button variant="outline" aria-label={`Check out ${i.name}`} disabled={i.quantity === 0} onClick={() => setOpen(i.product_id ? { kind: "scanOut" } : { kind: "out", sku: i.sku })}>
+                            <Button variant="outline" aria-label={`Check out ${i.name}`} disabled={i.quantity === 0} onClick={() => setOpen(i.product_id ? { kind: "productOut", itemId: i.id } : { kind: "out", sku: i.sku })}>
                               <ArrowUpFromLine className="text-amber-700" />
                               Out
                             </Button>
@@ -229,20 +227,21 @@ export default function InventoryPage() {
         </>
       )}
       <CheckInDialog
-        open={open?.kind === "scan"}
+        open={open?.kind === "productIn"}
         onOpenChange={close}
-        initial={open?.kind === "scan" && open.productId ? { productId: open.productId, unit: open.unit ?? "piece" } : null}
+        initial={open?.kind === "productIn" && open.productId ? { productId: open.productId, unit: open.unit ?? "piece" } : null}
         products={catalogue?.products ?? []}
         items={items}
         isManager={can(me, "products")}
         onSaved={refresh}
       />
       <CheckOutDialog
-        open={open?.kind === "scanOut"}
+        open={open?.kind === "productOut"}
         onOpenChange={close}
         services={services?.services ?? []}
         paymentMethods={meta?.payment_methods ?? ["Cash"]}
         items={items}
+        initialItemId={open?.kind === "productOut" ? open.itemId : undefined}
         onSaved={refresh}
       />
       <AddStockDialog

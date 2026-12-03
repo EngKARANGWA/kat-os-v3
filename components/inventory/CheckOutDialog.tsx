@@ -1,165 +1,104 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
-import { ArrowUpFromLine, Boxes, CircleAlert, CircleCheck, Download, LoaderCircle, Plus, Receipt, ShoppingCart, Wrench, X } from "lucide-react";
-import { BarcodeScanner } from "@/components/kat";
+import { useState } from "react";
+import { ArrowUpFromLine, CircleAlert, CircleCheck, Download, LoaderCircle, Plus, Receipt, ShoppingCart, Wrench, X } from "lucide-react";
 import { useFlash } from "@/components/Flash";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import { api, ApiError } from "@/lib/api";
-import { beep } from "@/lib/beep";
+import { api } from "@/lib/api";
 import { money } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { InventoryItem, OutCode, Sale } from "@/lib/types";
-import { ScanInput, type ScanInputHandle } from "./ScanInput";
+import type { InventoryItem, Sale } from "@/lib/types";
 
 type Purpose = "sale" | "repair";
-type Mode = "piece" | "box" | "items";
-type Line = OutCode & { mode: Mode; quantity: number; device_serial: string };
-type Feedback = { kind: "ok" | "error"; text: string } | null;
-type Service = { id: number; name: string; price: number };
-/** One stock line in the "Available stock" box: now → after this checkout (pieces, or items in boxes). */
-type Avail = { id: number; name: string; unit: "piece" | "box"; now: number; after: number; boxesNow: number; boxesAfter: number };
-
+type Line = { item_id: number; quantity: number };
 type Props = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  services: Service[];
+  services: { id: number; name: string; price: number }[];
   paymentMethods: string[];
-  /** Current stock, to show what will be left after this checkout. */
   items: InventoryItem[];
+  initialItemId?: number;
   onSaved: () => Promise<void>;
 };
 
-const lineName = (l: Line) => (l.mode === "piece" ? l.product_name : l.mode === "box" ? `${l.product_name} — whole box${l.opened ? " (opened)" : ""}` : `${l.product_name} — from box`);
-
-/** Starts a download of the receipt PDF without leaving the page. */
 function downloadReceipt(sale: Sale) {
-  const a = document.createElement("a");
-  a.href = `/api/sales/${sale.id}/receipt.pdf`;
-  a.download = `${sale.number}.pdf`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  const link = document.createElement("a");
+  link.href = `/api/sales/${sale.id}/receipt.pdf`;
+  link.download = `${sale.number}.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
-/**
- * Check Out by scanning the codes given at Check In: for a sale, or for a repair (with a service).
- * Boxes: take the whole box or some items from it. Ends with a receipt (PDF) showing each item,
- * its price per item and the device serial number, the total items and the amount to pay.
- */
-export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, items, onSaved }: Props) {
+export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, items, initialItemId, onSaved }: Props) {
   const flash = useFlash();
   const [purpose, setPurpose] = useState<Purpose>("sale");
   const [serviceId, setServiceId] = useState("");
+  const [selectedItemId, setSelectedItemId] = useState("");
+  const [quantity, setQuantity] = useState("1");
   const [lines, setLines] = useState<Line[]>([]);
-  const [pendingBox, setPendingBox] = useState<OutCode | null>(null);
-  const [boxItems, setBoxItems] = useState("1");
   const [customer, setCustomer] = useState({ name: "", phone: "", payment: "" });
-  const [feedback, setFeedback] = useState<Feedback>(null);
-  const [camera, setCamera] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState<Sale | null>(null);
-  const [pending, setPending] = useState(false); // something typed in the scan box but not added yet
-  const scanRef = useRef<ScanInputHandle>(null);
-  const seen = useRef(new Set<string>()); // codes in this checkout, updated at once on every scan
-  const pendingRef = useRef<OutCode | null>(null);
-  pendingRef.current = pendingBox;
 
-  // Fresh checkout every time the window opens.
   const [wasOpen, setWasOpen] = useState(false);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
       setPurpose("sale");
       setServiceId("");
+      setSelectedItemId(initialItemId ? String(initialItemId) : "");
+      setQuantity("1");
       setLines([]);
-      setPendingBox(null);
       setCustomer({ name: "", phone: "", payment: paymentMethods[0] ?? "Cash" });
       setFeedback(null);
       setDone(null);
-      setPending(false);
-      seen.current = new Set();
     }
   }
 
-  const service = services.find((s) => String(s.id) === serviceId);
-  const itemsTotal = lines.reduce((n, l) => n + l.quantity, 0);
-  const productsTotal = lines.reduce((n, l) => n + l.quantity * l.price_per_item, 0);
+  const productItems = items.filter((item) => item.product_id != null);
+  const selectedItem = productItems.find((item) => String(item.id) === selectedItemId);
+  const service = services.find((entry) => String(entry.id) === serviceId);
+  const itemCount = (line: Line) => {
+    const item = productItems.find((entry) => entry.id === line.item_id);
+    return line.quantity * (item?.unit === "box" ? item.items_per_box ?? 1 : 1);
+  };
+  const pricePerItem = (item: InventoryItem) => item.unit === "box" ? Math.floor(item.selling_price / (item.items_per_box ?? 1)) : item.selling_price;
+  const itemsTotal = lines.reduce((total, line) => total + itemCount(line), 0);
+  const productsTotal = lines.reduce((total, line) => {
+    const item = productItems.find((entry) => entry.id === line.item_id);
+    return total + itemCount(line) * (item ? pricePerItem(item) : 0);
+  }, 0);
   const amountToPay = productsTotal + (purpose === "repair" && service ? service.price : 0);
-  const canScan = purpose === "sale" || !!service;
-  // Available now → after this checkout, for every stock line scanned so far.
-  const availability = Array.from(new Set(lines.map((l) => l.item_id))).flatMap((id): Avail[] => {
-    const item = items.find((i) => i.id === id);
+  const availability = lines.flatMap((line) => {
+    const item = productItems.find((entry) => entry.id === line.item_id);
     if (!item) return [];
-    const mine = lines.filter((l) => l.item_id === id);
-    if (item.unit === "box") {
-      const itemsNow = item.available_items ?? item.quantity * (item.items_per_box ?? 1);
-      const taken = mine.reduce((n, l) => n + l.quantity, 0);
-      const boxesEmptied = mine.filter((l) => l.mode === "box" || l.quantity >= l.items_left).length;
-      return [{ id, name: mine[0].product_name, unit: "box", now: itemsNow, after: itemsNow - taken, boxesNow: item.quantity, boxesAfter: item.quantity - boxesEmptied }];
-    }
-    return [{ id, name: mine[0].product_name, unit: "piece", now: item.quantity, after: item.quantity - mine.length, boxesNow: 0, boxesAfter: 0 }];
+    return [{ item, after: item.quantity - line.quantity }];
   });
-  const focusScan = () => setTimeout(() => scanRef.current?.focus(), 0);
 
-  const addCode = useCallback(async (raw: string) => {
-    const code = raw.trim();
-    if (!code) return;
-    if (pendingRef.current) {
-      beep("error");
-      setFeedback({ kind: "error", text: `First choose Whole box or Items from box for ${pendingRef.current.code}.` });
+  function addLine() {
+    if (!selectedItem) return;
+    const count = Number(quantity);
+    if (!Number.isInteger(count) || count < 1 || count > selectedItem.quantity) {
+      setFeedback({ kind: "error", text: `Enter a quantity from 1 to ${selectedItem.quantity} ${selectedItem.unit === "box" ? "boxes" : "pieces"}.` });
       return;
     }
-    const key = code.toLowerCase();
-    if (seen.current.has(key)) {
-      beep("error");
-      setFeedback({ kind: "error", text: `Already scanned: ${code} — not counted again.` });
+    if (lines.some((line) => line.item_id === selectedItem.id)) {
+      setFeedback({ kind: "error", text: `${selectedItem.name} is already in this checkout.` });
       return;
     }
-    seen.current.add(key);
-    try {
-      const { code: info } = await api<{ code: OutCode }>("/inventory/codes/out-lookup", { body: { code } });
-      beep("ok");
-      if (info.unit === "box") {
-        setPendingBox(info);
-        setBoxItems("1");
-        setFeedback({ kind: "ok", text: `Box ${info.code}: ${info.items_left} items left — choose Whole box or Items from box.` });
-      } else {
-        setLines((list) => [{ ...info, mode: "piece", quantity: 1, device_serial: "" }, ...list]);
-        setFeedback({ kind: "ok", text: `Scanned: ${info.code} — ${info.product_name}` });
-      }
-    } catch (err) {
-      seen.current.delete(key);
-      beep("error");
-      setFeedback({ kind: "error", text: err instanceof ApiError ? err.message : "Could not check that code." });
-    }
-  }, []);
-
-  function takeBox(mode: "box" | "items") {
-    const box = pendingBox;
-    if (!box) return;
-    const qty = mode === "box" ? box.items_left : Math.floor(Number(boxItems));
-    if (mode === "items" && (!qty || qty < 1 || qty > box.items_left)) {
-      setFeedback({ kind: "error", text: `Take between 1 and ${box.items_left} items from box ${box.code}.` });
-      return;
-    }
-    setLines((list) => [{ ...box, mode, quantity: qty, device_serial: "" }, ...list]);
-    setPendingBox(null);
-    setFeedback({ kind: "ok", text: mode === "box" ? `Whole box ${box.code} added (${qty} items).` : `${qty} items from box ${box.code} added.` });
-    focusScan();
-  }
-
-  function removeLine(code: string) {
-    seen.current.delete(code.toLowerCase());
-    setLines((list) => list.filter((l) => l.code !== code));
+    setLines((current) => [...current, { item_id: selectedItem.id, quantity: count }]);
+    setFeedback({ kind: "ok", text: `${count} ${selectedItem.unit === "box" ? (count === 1 ? "box" : "boxes") : count === 1 ? "piece" : "pieces"} of ${selectedItem.name} added.` });
+    setQuantity("1");
   }
 
   function close(next: boolean) {
-    if (!next && !done && (lines.length || pendingBox) && !saving && !window.confirm("Discard this checkout? Nothing has been taken out of stock yet.")) return;
+    if (!next && !done && lines.length && !saving && !window.confirm("Discard this checkout? Nothing has been taken out of stock yet.")) return;
     onOpenChange(next);
   }
 
@@ -173,7 +112,7 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
           customer_name: customer.name,
           customer_phone: customer.phone,
           payment_method: customer.payment,
-          lines: lines.map((l) => ({ code: l.code, mode: l.mode, quantity: l.quantity, device_serial: l.device_serial })),
+          lines,
         },
       });
       setDone(sale);
@@ -195,7 +134,7 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
             <ArrowUpFromLine className="size-5 text-amber-600" />
             Check Out
           </DialogTitle>
-          <DialogDescription>Scan the codes given at Check In, one by one. A receipt is made at the end.</DialogDescription>
+          <DialogDescription>Choose each product and enter the number of pieces or boxes to check out. A receipt is made at the end.</DialogDescription>
         </DialogHeader>
 
         {done ? (
@@ -206,37 +145,28 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
               {done.items_total} items · amount to pay <b className="text-foreground">{money(done.total)} RWF</b>
             </div>
             <div className="flex flex-wrap justify-center gap-2">
-              <Button size="lg" onClick={() => downloadReceipt(done)}>
-                <Download />
-                Download receipt
-              </Button>
-              <Button size="lg" variant="outline" onClick={() => onOpenChange(false)}>
-                Close
-              </Button>
+              <Button size="lg" onClick={() => downloadReceipt(done)}><Download />Download receipt</Button>
+              <Button size="lg" variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
             </div>
           </div>
         ) : (
           <>
-            {/* 1. Sale or repair */}
             <section className="flex flex-col gap-2">
               <Label id="purpose-label">1. Checking out for</Label>
               <div role="radiogroup" aria-labelledby="purpose-label" className="grid grid-cols-2 gap-2">
-                {(["sale", "repair"] as Purpose[]).map((p) => (
+                {(["sale", "repair"] as Purpose[]).map((value) => (
                   <button
-                    key={p}
+                    key={value}
                     type="button"
                     role="radio"
-                    aria-checked={purpose === p}
-                    onClick={() => {
-                      setPurpose(p);
-                      if (p === "sale") focusScan();
-                    }}
-                    className={cn("flex items-center gap-3 rounded-lg border p-3 text-left text-sm transition-colors", purpose === p ? "border-primary bg-secondary ring-2 ring-primary/30" : "hover:bg-muted")}
+                    aria-checked={purpose === value}
+                    onClick={() => setPurpose(value)}
+                    className={cn("flex items-center gap-3 rounded-lg border p-3 text-left text-sm transition-colors", purpose === value ? "border-primary bg-secondary ring-2 ring-primary/30" : "hover:bg-muted")}
                   >
-                    {p === "sale" ? <ShoppingCart className="size-5 text-primary" /> : <Wrench className="size-5 text-primary" />}
+                    {value === "sale" ? <ShoppingCart className="size-5 text-primary" /> : <Wrench className="size-5 text-primary" />}
                     <span>
-                      <span className="block font-medium">{p === "sale" ? "Sale" : "Repair"}</span>
-                      <span className="block text-xs text-muted-foreground">{p === "sale" ? "Customer buys the items" : "Items used for a repair service"}</span>
+                      <span className="block font-medium">{value === "sale" ? "Sale" : "Repair"}</span>
+                      <span className="block text-xs text-muted-foreground">{value === "sale" ? "Customer buys the items" : "Items used for a repair service"}</span>
                     </span>
                   </button>
                 ))}
@@ -245,16 +175,9 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
                 <div className="flex flex-col gap-2">
                   <Label htmlFor="service">Service</Label>
                   {services.length ? (
-                    <NativeSelect id="service" value={serviceId} onChange={(e) => {
-                        setServiceId(e.target.value);
-                        focusScan();
-                      }} className="w-full [&_select]:h-10">
+                    <NativeSelect id="service" value={serviceId} onChange={(e) => setServiceId(e.target.value)} className="w-full [&_select]:h-10">
                       <NativeSelectOption value="">Choose the service…</NativeSelectOption>
-                      {services.map((s) => (
-                        <NativeSelectOption key={s.id} value={s.id}>
-                          {s.name} — {money(s.price)} RWF
-                        </NativeSelectOption>
-                      ))}
+                      {services.map((entry) => <NativeSelectOption key={entry.id} value={entry.id}>{entry.name} — {money(entry.price)} RWF</NativeSelectOption>)}
                     </NativeSelect>
                   ) : (
                     <p className="text-sm text-destructive">No services yet. Add them on the “Services &amp; Prices” page first.</p>
@@ -263,187 +186,103 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
               )}
             </section>
 
-            {/* 2. Scan */}
             <section className="flex flex-col gap-3 rounded-xl border-2 border-dashed p-4">
-              <div className="flex flex-wrap items-end justify-between gap-2">
-                <div>
-                  <div className="text-xs font-semibold text-muted-foreground uppercase">2. Scan each piece or box</div>
-                  <div data-testid="out-count" className="text-3xl font-semibold tracking-tight tabular-nums">
-                    {itemsTotal} {itemsTotal === 1 ? "item" : "items"}
-                  </div>
-                </div>
+              <Label>2. Products and quantities</Label>
+              <div className="grid gap-2 sm:grid-cols-[1fr_9rem_auto]">
+                <NativeSelect value={selectedItemId} onChange={(e) => setSelectedItemId(e.target.value)} className="w-full [&_select]:h-10">
+                  <NativeSelectOption value="">Choose a product…</NativeSelectOption>
+                  {productItems.map((item) => (
+                    <NativeSelectOption key={item.id} value={item.id} disabled={item.quantity < 1}>
+                      {item.name} — {item.quantity} {item.unit === "box" ? "boxes" : "pieces"} in stock
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <Input
+                  aria-label={selectedItem?.unit === "box" ? "Number of boxes" : "Number of pieces"}
+                  type="number"
+                  min={1}
+                  max={selectedItem?.quantity}
+                  step={1}
+                  value={quantity}
+                  onChange={(e) => setQuantity(e.target.value)}
+                  disabled={!selectedItem || selectedItem.quantity < 1}
+                  className="h-10"
+                  placeholder="Quantity"
+                />
+                <Button type="button" variant="outline" onClick={addLine} disabled={!selectedItem || selectedItem.quantity < 1}><Plus />Add</Button>
               </div>
-              <ScanInput
-                ref={scanRef}
-                disabled={!canScan}
-                onCode={addCode}
-                onCamera={() => setCamera(true)}
-                onPendingChange={setPending}
-                placeholder={canScan ? "Scan with the USB scanner, or type a code and press Enter / Add" : "Choose the service first"}
-              />
+              {selectedItem && (
+                <p className="text-sm text-muted-foreground">
+                  {selectedItem.unit === "box"
+                    ? `${selectedItem.items_per_box ?? 1} items per box · ${selectedItem.quantity} boxes available`
+                    : `${selectedItem.quantity} pieces available`}
+                </p>
+              )}
               {feedback && (
                 <div role="status" className={cn("flex items-center gap-2 text-sm font-medium", feedback.kind === "ok" ? "text-emerald-700" : "text-destructive")}>
                   {feedback.kind === "ok" ? <CircleCheck className="size-4" /> : <CircleAlert className="size-4" />}
                   {feedback.text}
                 </div>
               )}
-              {pendingBox && (
-                <div data-testid="box-choice" className="flex flex-col gap-3 rounded-lg border border-primary/40 bg-secondary p-3 text-sm">
-                  <div className="flex items-center gap-2">
-                    <Boxes className="size-5 text-primary" />
-                    <span>
-                      <b>Box {pendingBox.code}</b> · {pendingBox.product_name} · <b>{pendingBox.items_left} items left</b>
-                      {pendingBox.opened ? " (opened)" : ""}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button type="button" onClick={() => takeBox("box")}>
-                      Whole box ({pendingBox.items_left} items)
-                    </Button>
-                    <span className="text-muted-foreground">or</span>
-                    <Label htmlFor="box-items" className="font-normal">
-                      Items from box
-                    </Label>
-                    <Input
-                      id="box-items"
-                      type="number"
-                      min={1}
-                      max={pendingBox.items_left}
-                      value={boxItems}
-                      onChange={(e) => setBoxItems(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key !== "Enter") return;
-                        e.preventDefault();
-                        takeBox("items");
-                      }}
-                      className="h-9 w-24 bg-card"
-                    />
-                    <Button type="button" variant="outline" onClick={() => takeBox("items")}>
-                      Take items
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => {
-                        seen.current.delete(pendingBox.code.toLowerCase());
-                        setPendingBox(null);
-                        focusScan();
-                      }}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
-              )}
+              {productItems.length === 0 && <p className="text-sm text-muted-foreground">No product stock yet. Check products in first.</p>}
             </section>
 
             {availability.length > 0 && (
               <section data-testid="out-available" className="flex flex-col gap-1.5 rounded-lg bg-muted/50 p-3 text-sm">
                 <div className="text-xs font-semibold text-muted-foreground uppercase">Available stock</div>
-                {availability.map((a) => (
-                  <div key={a.id} className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium">
-                      {a.name} <span className="font-normal text-muted-foreground">({a.unit === "box" ? "boxes" : "pieces"})</span>
-                    </span>
+                {availability.map(({ item, after }) => (
+                  <div key={item.id} className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium">{item.name}</span>
                     <span className="tabular-nums">
-                      available {a.unit === "box" ? `${a.now} items (${a.boxesNow} boxes)` : `${a.now} pcs`} →{" "}
-                      <b className={a.after <= 0 ? "text-destructive" : "text-emerald-700"}>
-                        {a.unit === "box" ? `${a.after} items (${a.boxesAfter} boxes)` : `${a.after} pcs`}
-                      </b>{" "}
-                      after this checkout
+                      {item.quantity} {item.unit === "box" ? "boxes" : "pieces"} →{" "}
+                      <b className={after <= 0 ? "text-destructive" : "text-emerald-700"}>{after} {item.unit === "box" ? "boxes" : "pieces"}</b> after checkout
                     </span>
                   </div>
                 ))}
               </section>
             )}
 
-            {/* 3. Receipt lines, with the device serial number for each */}
             {lines.length > 0 && (
               <section className="flex flex-col gap-2">
-                <Label>3. Receipt — add the device serial number where needed</Label>
+                <Label>3. Receipt</Label>
                 <div className="overflow-x-auto rounded-lg border">
                   <table data-testid="out-lines" className="w-full text-sm">
                     <thead className="bg-muted/60 text-xs text-muted-foreground uppercase">
-                      <tr>
-                        <th className="p-2 text-left">Item</th>
-                        <th className="p-2 text-left">Serial number</th>
-                        <th className="p-2 text-right">Qty</th>
-                        <th className="p-2 text-right">Price / item</th>
-                        <th className="p-2 text-right">Amount</th>
-                        <th />
-                      </tr>
+                      <tr><th className="p-2 text-left">Product</th><th className="p-2 text-right">Quantity</th><th className="p-2 text-right">Price / item</th><th className="p-2 text-right">Amount</th><th /></tr>
                     </thead>
                     <tbody>
-                      {lines.map((l) => (
-                        <tr key={l.code} className="border-t">
-                          <td className="p-2">
-                            <div className="font-medium">{lineName(l)}</div>
-                            <div className="font-mono text-xs text-muted-foreground">{l.code}</div>
-                          </td>
-                          <td className="p-2">
-                            <Input
-                              aria-label={`Serial number for ${l.code}`}
-                              value={l.device_serial}
-                              onChange={(e) => setLines((list) => list.map((x) => (x.code === l.code ? { ...x, device_serial: e.target.value } : x)))}
-                              placeholder="optional"
-                              className="h-8 min-w-32 font-mono"
-                            />
-                          </td>
-                          <td className="p-2 text-right tabular-nums">{l.quantity}</td>
-                          <td className="p-2 text-right tabular-nums">{money(l.price_per_item)}</td>
-                          <td className="p-2 text-right font-medium tabular-nums">{money(l.quantity * l.price_per_item)}</td>
-                          <td className="p-2">
-                            <button type="button" aria-label={`Remove ${l.code}`} className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => removeLine(l.code)}>
-                              <X className="size-4" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {lines.map((line) => {
+                        const item = productItems.find((entry) => entry.id === line.item_id)!;
+                        const count = itemCount(line);
+                        return (
+                          <tr key={line.item_id} className="border-t">
+                            <td className="p-2 font-medium">
+                              {item.name}
+                              <div className="text-xs text-muted-foreground">{line.quantity} {item.unit === "box" ? (line.quantity === 1 ? "box" : "boxes") : (line.quantity === 1 ? "piece" : "pieces")}{item.unit === "box" ? ` · ${count} items` : ""}</div>
+                            </td>
+                            <td className="p-2 text-right tabular-nums">{count}</td>
+                            <td className="p-2 text-right tabular-nums">{money(pricePerItem(item))}</td>
+                            <td className="p-2 text-right font-medium tabular-nums">{money(count * pricePerItem(item))}</td>
+                            <td className="p-2"><button type="button" aria-label={`Remove ${item.name}`} className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => setLines((current) => current.filter((entry) => entry.item_id !== item.id))}><X className="size-4" /></button></td>
+                          </tr>
+                        );
+                      })}
                       {purpose === "repair" && service && (
-                        <tr className="border-t">
-                          <td className="p-2">
-                            <span className="font-medium">Service:</span> {service.name}
-                          </td>
-                          <td className="p-2 text-muted-foreground">—</td>
-                          <td className="p-2 text-right">1</td>
-                          <td className="p-2 text-right tabular-nums">{money(service.price)}</td>
-                          <td className="p-2 text-right font-medium tabular-nums">{money(service.price)}</td>
-                          <td />
-                        </tr>
+                        <tr className="border-t"><td className="p-2 font-medium">Service: {service.name}</td><td className="p-2 text-right">1</td><td className="p-2 text-right tabular-nums">{money(service.price)}</td><td className="p-2 text-right font-medium tabular-nums">{money(service.price)}</td><td /></tr>
                       )}
                     </tbody>
                     <tfoot className="border-t bg-secondary/60 font-semibold">
-                      <tr>
-                        <td className="p-2">Total items</td>
-                        <td />
-                        <td data-testid="out-items" className="p-2 text-right tabular-nums">
-                          {itemsTotal}
-                        </td>
-                        <td className="p-2 text-right whitespace-nowrap">Amount to pay</td>
-                        <td data-testid="out-total" className="p-2 text-right whitespace-nowrap tabular-nums">
-                          {money(amountToPay)} RWF
-                        </td>
-                        <td />
-                      </tr>
+                      <tr><td className="p-2">Total items</td><td data-testid="out-items" className="p-2 text-right tabular-nums">{itemsTotal}</td><td className="p-2 text-right whitespace-nowrap">Amount to pay</td><td data-testid="out-total" className="p-2 text-right whitespace-nowrap tabular-nums">{money(amountToPay)} RWF</td><td /></tr>
                     </tfoot>
                   </table>
                 </div>
-
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="cust-name">Customer name (optional)</Label>
-                    <Input id="cust-name" value={customer.name} onChange={(e) => setCustomer({ ...customer, name: e.target.value })} className="h-10" />
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="cust-phone">Phone (optional)</Label>
-                    <Input id="cust-phone" value={customer.phone} onChange={(e) => setCustomer({ ...customer, phone: e.target.value })} className="h-10" />
-                  </div>
+                  <div className="flex flex-col gap-1.5"><Label htmlFor="cust-name">Customer name (optional)</Label><Input id="cust-name" value={customer.name} onChange={(e) => setCustomer({ ...customer, name: e.target.value })} className="h-10" /></div>
+                  <div className="flex flex-col gap-1.5"><Label htmlFor="cust-phone">Phone (optional)</Label><Input id="cust-phone" value={customer.phone} onChange={(e) => setCustomer({ ...customer, phone: e.target.value })} className="h-10" /></div>
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="pay">Payment</Label>
                     <NativeSelect id="pay" value={customer.payment} onChange={(e) => setCustomer({ ...customer, payment: e.target.value })} className="w-full [&_select]:h-10">
-                      {paymentMethods.map((m) => (
-                        <NativeSelectOption key={m}>{m}</NativeSelectOption>
-                      ))}
+                      {paymentMethods.map((method) => <NativeSelectOption key={method}>{method}</NativeSelectOption>)}
                     </NativeSelect>
                   </div>
                 </div>
@@ -451,24 +290,14 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
             )}
 
             <DialogFooter>
-              <Button type="button" variant="outline" size="lg" onClick={() => close(false)}>
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                size="lg"
-                className="bg-amber-600 hover:bg-amber-600/90"
-                disabled={(!lines.length && !pending) || !!pendingBox || saving || (purpose === "repair" && !service)}
-                onClick={() => (pending ? scanRef.current?.commit() : finish())}
-              >
-                {saving ? <LoaderCircle className="animate-spin" /> : pending ? <Plus /> : <Receipt />}
-                {pending ? "Add typed code" : <>Check Out &amp; Create Receipt{lines.length ? ` (${money(amountToPay)} RWF)` : ""}</>}
+              <Button type="button" variant="outline" size="lg" onClick={() => close(false)}>Cancel</Button>
+              <Button type="button" size="lg" className="bg-amber-600 hover:bg-amber-600/90" disabled={!lines.length || saving || (purpose === "repair" && !service)} onClick={finish}>
+                {saving ? <LoaderCircle className="animate-spin" /> : <Receipt />}
+                {saving ? "Creating receipt…" : <>Check Out &amp; Create Receipt{lines.length ? ` (${money(amountToPay)} RWF)` : ""}</>}
               </Button>
             </DialogFooter>
           </>
         )}
-
-        <BarcodeScanner open={camera} onOpenChange={setCamera} continuous feedback={feedback} onDetected={addCode} onClosed={() => scanRef.current?.focus()} />
       </DialogContent>
     </Dialog>
   );
