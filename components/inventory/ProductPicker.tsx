@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Apple, Check, ShoppingBag } from "lucide-react";
+import { Apple, Cable, Check, ShoppingBag } from "lucide-react";
 import { useFlash } from "@/components/Flash";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -15,6 +15,8 @@ type Props = {
   products: Product[];
   /** Apple products the shop sells that may not be on the Products page yet. */
   catalog?: string[];
+  /** Apple accessories (cases, screen protectors, chargers…) offered the same way. */
+  accessories?: string[];
   onPick: (p: Product) => void;
   /** Called after a catalog item was saved as a new product, so the list can reload. */
   onCreated?: () => Promise<unknown> | void;
@@ -22,7 +24,7 @@ type Props = {
 };
 
 /** Type a product name and pick it from the Products list or the Apple catalog. */
-export function ProductPicker({ products, catalog = [], onPick, onCreated, isManager }: Props) {
+export function ProductPicker({ products, catalog = [], accessories = [], onPick, onCreated, isManager }: Props) {
   const flash = useFlash();
   const [pending, setPending] = useState<string | null>(null);
   const [buy, setBuy] = useState("");
@@ -31,6 +33,8 @@ export function ProductPicker({ products, catalog = [], onPick, onCreated, isMan
 
   const known = new Set(products.map((p) => p.name.toLowerCase()));
   const extra = catalog.filter((name) => !known.has(name.toLowerCase()));
+  const extraAccessories = accessories.filter((name) => !known.has(name.toLowerCase()));
+  const hint = isManager ? "Not priced yet: choose to set prices" : "Not on the Products page yet";
 
   function pickCatalog(name: string) {
     if (!isManager) {
@@ -93,7 +97,7 @@ export function ProductPicker({ products, catalog = [], onPick, onCreated, isMan
       <CommandInput placeholder="Type the product name, e.g. iPhone 15 Pro…" autoFocus aria-label="Product" />
       <CommandList className="max-h-72">
         <CommandEmpty>
-          {products.length === 0 && extra.length === 0
+          {products.length === 0 && extra.length === 0 && extraAccessories.length === 0
             ? isManager
               ? "No products yet. Add them on the Products page first."
               : "No products yet. Ask the General Manager to add them on the Products page."
@@ -122,7 +126,20 @@ export function ProductPicker({ products, catalog = [], onPick, onCreated, isMan
                 <Apple />
                 <div className="min-w-0 flex-1">
                   <div className="font-medium">{name}</div>
-                  <div className="text-xs text-muted-foreground">{isManager ? "Not priced yet: choose to set prices" : "Not on the Products page yet"}</div>
+                  <div className="text-xs text-muted-foreground">{hint}</div>
+                </div>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+        {extraAccessories.length > 0 && (
+          <CommandGroup heading="Accessories">
+            {extraAccessories.map((name) => (
+              <CommandItem key={name} value={`accessory accessories ${name}`} onSelect={() => pickCatalog(name)}>
+                <Cable />
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{name}</div>
+                  <div className="text-xs text-muted-foreground">{hint}</div>
                 </div>
               </CommandItem>
             ))}

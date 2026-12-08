@@ -20,6 +20,8 @@ type Props = {
   products: Product[];
   /** Apple products the shop sells, offered even before they are on the Products page. */
   catalog?: string[];
+  /** Apple accessories (cases, screen protectors, chargers…), offered the same way. */
+  accessories?: string[];
   /** Reload the product list after a catalog item is saved as a product. */
   onProductCreated?: () => Promise<unknown> | void;
   items: InventoryItem[];
@@ -30,7 +32,7 @@ type Props = {
 
 const plural = (n: number, unit: Unit) => `${n} ${unit === "box" ? (n === 1 ? "box" : "boxes") : n === 1 ? "piece" : "pieces"}`;
 
-export function CheckInDialog({ open, onOpenChange, products, catalog, onProductCreated, items, isManager, initial, onSaved }: Props) {
+export function CheckInDialog({ open, onOpenChange, products, catalog, accessories, onProductCreated, items, isManager, initial, onSaved }: Props) {
   const flash = useFlash();
   const [product, setProduct] = useState<Product | null>(null);
   const [unit, setUnit] = useState<Unit>("piece");
@@ -100,7 +102,7 @@ export function CheckInDialog({ open, onOpenChange, products, catalog, onProduct
               <Button type="button" variant="outline" onClick={() => setProduct(null)}>Change</Button>
             </div>
           ) : (
-            <ProductPicker products={products} catalog={catalog} isManager={isManager} onPick={setProduct} onCreated={onProductCreated} />
+            <ProductPicker products={products} catalog={catalog} accessories={accessories} isManager={isManager} onPick={setProduct} onCreated={onProductCreated} />
           )}
         </section>
 

@@ -68,27 +68,40 @@ PART_CATEGORIES = ["Screen","Battery","Back Glass","Flex Cable","Other"]
 EXPENSE_CATEGORIES = ["Courier / Carrier","Money Transfer Fee","Transport","Customs","Rent","Salary","Utilities","Stock Expense","Other"]
 PAYMENT_METHODS = ["Cash","Mobile Money","Bank","Card","Other"]
 PRODUCT_TYPES = ["Finished","Semi-finished","Raw material"]
-APPLE_CATALOG = [
+APPLE_IPHONES = [
     "iPhone 17 Pro Max", "iPhone 17 Pro", "iPhone 17", "iPhone Air",
     "iPhone 16 Pro Max", "iPhone 16 Pro", "iPhone 16 Plus", "iPhone 16", "iPhone 16e",
     "iPhone 15 Pro Max", "iPhone 15 Pro", "iPhone 15 Plus", "iPhone 15",
     "iPhone 14 Pro Max", "iPhone 14 Pro", "iPhone 14 Plus", "iPhone 14",
     "iPhone 13 Pro Max", "iPhone 13 Pro", "iPhone 13", "iPhone 13 mini",
-    "iPhone SE (3rd generation)", "iPod touch (7th generation)", "iPod touch (6th generation)",
-    "iPod classic", "iPod nano", "iPod shuffle",
-    "iPad Pro 13-inch", "iPad Pro 11-inch", "iPad Air 13-inch", "iPad Air 11-inch",
-    "iPad (11th generation)", "iPad mini", "Apple Pencil Pro", "Apple Pencil (USB-C)",
-    "MacBook Pro 16-inch", "MacBook Pro 14-inch", "MacBook Air 15-inch", "MacBook Air 13-inch",
+    "iPhone SE (3rd generation)",
+]
+APPLE_IPADS = ["iPad Pro 13-inch", "iPad Pro 11-inch", "iPad Air 13-inch", "iPad Air 11-inch", "iPad (11th generation)", "iPad mini"]
+APPLE_MACBOOKS = ["MacBook Pro 16-inch", "MacBook Pro 14-inch", "MacBook Air 15-inch", "MacBook Air 13-inch"]
+APPLE_DEVICES = [
+    *APPLE_IPHONES,
+    "iPod touch (7th generation)", "iPod touch (6th generation)", "iPod classic", "iPod nano", "iPod shuffle",
+    *APPLE_IPADS, *APPLE_MACBOOKS,
     "iMac 24-inch", "Mac mini", "Mac Studio", "Mac Pro",
     "Apple Watch Ultra", "Apple Watch Series", "Apple Watch SE",
     "AirPods 4", "AirPods 4 with Active Noise Cancellation", "AirPods Pro", "AirPods Max",
     "HomePod", "HomePod mini", "Apple TV 4K",
+]
+# Accessories: one set per model (so typing "iPhone 15 Pro" shows its case, glass…) plus general ones.
+APPLE_ACCESSORIES = [
+    *[f"{m} {a}" for m in APPLE_IPHONES for a in ("Silicone Case", "Clear Case", "Screen Protector", "Camera Lens Protector")],
+    *[f"{m} {a}" for m in APPLE_IPADS for a in ("Smart Folio", "Screen Protector")],
+    *[f"{m} {a}" for m in APPLE_MACBOOKS for a in ("Sleeve", "Keyboard Cover")],
+    "Apple Pencil Pro", "Apple Pencil (USB-C)", "Magic Keyboard for iPad",
     "MagSafe Charger", "MagSafe Battery Pack", "USB-C to USB-C Cable", "USB-C to Lightning Cable",
     "Lightning to USB Cable", "USB-C Power Adapter 20W", "USB-C Power Adapter 30W",
     "USB-C Power Adapter 35W", "USB-C Power Adapter 70W", "USB-C Power Adapter 96W",
-    "Apple Watch Magnetic Charger", "AirTag", "AirTag 4-pack", "Magic Keyboard",
-    "Magic Mouse", "Magic Trackpad", "MacBook Sleeve", "iPhone Silicone Case",
-    "iPhone Clear Case", "iPad Smart Folio", "Apple Watch Sport Band",
+    "Apple Watch Magnetic Charger", "Apple Watch Sport Band", "Apple Watch Sport Loop",
+    "AirTag", "AirTag 4-pack", "AirTag Loop", "Magic Keyboard", "Magic Mouse", "Magic Trackpad",
+    "EarPods (USB-C)", "EarPods (Lightning)", "USB-C to 3.5 mm Headphone Jack Adapter",
+    # Screens for each model, and Bluetooth audio
+    *[f"{m} Screen" for m in APPLE_IPHONES + APPLE_IPADS + APPLE_MACBOOKS],
+    "Bluetooth Earphones", "Bluetooth Headphones", "Bluetooth Speaker", "Bluetooth Neckband", "Bluetooth Car Adapter",
 ]
 CHECK_IN_REASONS = ["Received from supplier","Returned by customer","Found / stock count","Other"]
 CHECK_OUT_REASONS = ["Sold","Used in repair","Damaged","Returned to supplier","Lost / stock count","Other"]
@@ -148,6 +161,10 @@ class Notification(db.Model):
 class Product(db.Model):
     # Products the shop sells, managed by the General Manager.
     id=db.Column(db.Integer,primary_key=True); name=db.Column(db.String(150),unique=True,nullable=False); product_type=db.Column(db.String(30),nullable=False,default="Finished"); purchase_price=db.Column(db.Integer,nullable=False,default=0,server_default="0"); selling_price=db.Column(db.Integer,nullable=False,default=0,server_default="0"); created_by=db.Column(db.String(120)); created_at=db.Column(db.DateTime,default=datetime.utcnow); updated_at=db.Column(db.DateTime,default=datetime.utcnow,onupdate=datetime.utcnow)
+class CatalogItem(db.Model):
+    # Apple products and accessories the shop can sell. Filled from APPLE_DEVICES / APPLE_ACCESSORIES on start;
+    # an item becomes a Product (with prices) when the General Manager picks it in Check In.
+    id=db.Column(db.Integer,primary_key=True); name=db.Column(db.String(150),unique=True,nullable=False); kind=db.Column(db.String(20),nullable=False,default="device"); created_at=db.Column(db.DateTime,default=datetime.utcnow)
 class StockMovement(db.Model):
     # Every change to a stock quantity: check-ins, check-outs, adjustments and parts used on repairs.
     id=db.Column(db.Integer,primary_key=True); item_id=db.Column(db.Integer,db.ForeignKey("inventory_item.id"),nullable=False,index=True); direction=db.Column(db.String(3),nullable=False); quantity=db.Column(db.Integer,nullable=False); reason=db.Column(db.String(60)); note=db.Column(db.String(250)); repair_id=db.Column(db.Integer,db.ForeignKey("repair.id")); balance_after=db.Column(db.Integer); created_by=db.Column(db.String(120)); created_at=db.Column(db.DateTime,default=datetime.utcnow,index=True)
@@ -846,18 +863,19 @@ def product_fields(data,current=None):
 @app.get("/api/products")
 @login_required
 def products():
-    return jsonify(products=[product_json(pr) for pr in Product.query.order_by(Product.name).all()],types=PRODUCT_TYPES,apple_catalog=APPLE_CATALOG)
+    return jsonify(products=[product_json(pr) for pr in Product.query.order_by(Product.name).all()],types=PRODUCT_TYPES,apple_catalog=catalog_names("device"),apple_accessories=catalog_names("accessory"))
 @app.post("/api/products/seed-apple-catalog")
 @permission_required("products")
 def seed_apple_catalog():
     existing={name.lower() for (name,) in db.session.query(Product.name).all()}
+    catalog=catalog_names()
     additions=[Product(name=name,product_type="Finished",purchase_price=0,selling_price=0,created_by=current_user().full_name)
-        for name in APPLE_CATALOG if name.lower() not in existing]
+        for name in catalog if name.lower() not in existing]
     db.session.add_all(additions)
     if additions:
         audit(f"Loaded {len(additions)} products from the Apple starter catalog","Product")
     db.session.commit()
-    return jsonify(added=len(additions),skipped=len(APPLE_CATALOG)-len(additions))
+    return jsonify(added=len(additions),skipped=len(catalog)-len(additions))
 @app.post("/api/products")
 @permission_required("products")
 def add_product():
@@ -958,6 +976,20 @@ def seed():
         password=os.getenv("KAT_ADMIN_PASSWORD", "ChangeMe123!")
         full_name=os.getenv("KAT_ADMIN_NAME", "Christian DUSHIMIMANA").strip()
         db.session.add(User(full_name=full_name,username=username,password_hash=generate_password_hash(password),role="General Manager",work_email="christian@kat.com",branch_id=Branch.query.first().id)); db.session.commit()
+    seed_catalog()
+
+def seed_catalog():
+    """Store the Apple catalog in the database: adds any device or accessory not saved yet (safe on every start)."""
+    existing={name.lower() for (name,) in db.session.query(CatalogItem.name).all()}
+    new=[CatalogItem(name=name,kind=kind) for kind,names in (("device",APPLE_DEVICES),("accessory",APPLE_ACCESSORIES))
+         for name in names if name.lower() not in existing]
+    if new:
+        db.session.add_all(new); db.session.commit()
+        app.logger.warning("Saved %d Apple catalog items to the database.", len(new))
+
+def catalog_names(kind=None):
+    q=CatalogItem.query.order_by(CatalogItem.id)
+    return [c.name for c in (q.filter_by(kind=kind) if kind else q).all()]
 
 def upgrade_schema():
     """Bring tables made by earlier versions up to date. Safe to run on every start (each step runs only once)."""
