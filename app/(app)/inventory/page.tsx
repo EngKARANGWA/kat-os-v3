@@ -36,7 +36,7 @@ export default function InventoryPage() {
   const { data, error, reload } = useApi<{ items: InventoryItem[] }>("/inventory");
   const { data: moves, reload: reloadMoves } = useApi<Movements>("/inventory/movements");
   const { data: branches } = useApi<{ branches: Branch[] }>("/branches");
-  const { data: catalogue } = useApi<{ products: Product[] }>("/products");
+  const { data: catalogue, reload: reloadProducts } = useApi<{ products: Product[]; apple_catalog?: string[] }>("/products");
   const { data: services } = useApi<{ services: { id: number; name: string; price: number }[] }>("/services");
   const { data: meta } = useApi<{ payment_methods: string[] }>("/meta");
   const { data: receipts, reload: reloadReceipts } = useApi<{ sales: Sale[] }>("/sales");
@@ -231,6 +231,8 @@ export default function InventoryPage() {
         onOpenChange={close}
         initial={open?.kind === "productIn" && open.productId ? { productId: open.productId, unit: open.unit ?? "piece" } : null}
         products={catalogue?.products ?? []}
+        catalog={catalogue?.apple_catalog ?? []}
+        onProductCreated={reloadProducts}
         items={items}
         isManager={can(me, "products")}
         onSaved={refresh}

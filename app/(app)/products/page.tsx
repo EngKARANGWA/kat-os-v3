@@ -1,14 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { Pencil, Plus } from "lucide-react";
+import { LoaderCircle, ListPlus, Pencil, Plus } from "lucide-react";
+import { useFlash } from "@/components/Flash";
 import { Async, DataTable, PageHeader, Panel, StatCard, StatGrid, useFilters } from "@/components/kat";
 import { DeleteProductButton } from "@/components/products/DeleteProductButton";
 import { ProductDialog, profitOf } from "@/components/products/ProductDialog";
 import { RequirePermission } from "@/components/Session";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { useApi } from "@/lib/api";
+import { api, useApi } from "@/lib/api";
 import { fmtDate, money } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Product } from "@/lib/types";
@@ -20,9 +21,11 @@ const TYPE_STYLES: Record<string, string> = {
 };
 
 function Products() {
+  const flash = useFlash();
   const { data, error, reload } = useApi<{ products: Product[]; types: string[] }>("/products");
   const [editing, setEditing] = useState<Product | null>(null);
   const [open, setOpen] = useState(false);
+  const [loadingCatalog, setLoadingCatalog] = useState(false);
   const types = data?.types ?? [];
   const all = data?.products ?? [];
   const { rows, bar, filtering } = useFilters(
@@ -47,6 +50,18 @@ function Products() {
     setEditing(p);
     setOpen(true);
   };
+  async function loadAppleCatalog() {
+    setLoadingCatalog(true);
+    try {
+      const result = await api<{ added: number; skipped: number }>("/products/seed-apple-catalog", { method: "POST" });
+      flash(`Apple starter catalog: ${result.added} added, ${result.skipped} already present.`);
+      await reload();
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "Could not load the Apple catalog.", "error");
+    } finally {
+      setLoadingCatalog(false);
+    }
+  }
 
   return (
     <>
@@ -55,10 +70,16 @@ function Products() {
         description="Products the shop sells. Only the General Manager can add, edit or delete them."
         action={
           data && (
-            <Button size="lg" onClick={startAdd}>
-              <Plus />
-              Add Product
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button size="lg" variant="outline" onClick={loadAppleCatalog} disabled={loadingCatalog}>
+                {loadingCatalog ? <LoaderCircle className="animate-spin" /> : <ListPlus />}
+                {loadingCatalog ? "Loading catalog…" : "Load Apple Catalog"}
+              </Button>
+              <Button size="lg" onClick={startAdd}>
+                <Plus />
+                Add Product
+              </Button>
+            </div>
           )
         }
       />

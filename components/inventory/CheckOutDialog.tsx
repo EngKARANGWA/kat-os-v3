@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import type { InventoryItem, Sale } from "@/lib/types";
 
 type Purpose = "sale" | "repair";
-type Line = { item_id: number; quantity: number };
+type Line = { item_id: number; quantity: number; unit_price: string };
 type Props = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -68,12 +68,10 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
     const item = productItems.find((entry) => entry.id === line.item_id);
     return line.quantity * (item?.unit === "box" ? item.items_per_box ?? 1 : 1);
   };
-  const pricePerItem = (item: InventoryItem) => item.unit === "box" ? Math.floor(item.selling_price / (item.items_per_box ?? 1)) : item.selling_price;
+  const defaultPricePerItem = (item: InventoryItem) => item.unit === "box" ? Math.floor(item.selling_price / (item.items_per_box ?? 1)) : item.selling_price;
+  const validPrices = lines.every((line) => line.unit_price.trim() !== "" && Number.isSafeInteger(Number(line.unit_price)) && Number(line.unit_price) >= 0);
   const itemsTotal = lines.reduce((total, line) => total + itemCount(line), 0);
-  const productsTotal = lines.reduce((total, line) => {
-    const item = productItems.find((entry) => entry.id === line.item_id);
-    return total + itemCount(line) * (item ? pricePerItem(item) : 0);
-  }, 0);
+  const productsTotal = lines.reduce((total, line) => total + itemCount(line) * (Number(line.unit_price) || 0), 0);
   const amountToPay = productsTotal + (purpose === "repair" && service ? service.price : 0);
   const availability = lines.flatMap((line) => {
     const item = productItems.find((entry) => entry.id === line.item_id);
@@ -92,7 +90,7 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
       setFeedback({ kind: "error", text: `${selectedItem.name} is already in this checkout.` });
       return;
     }
-    setLines((current) => [...current, { item_id: selectedItem.id, quantity: count }]);
+    setLines((current) => [...current, { item_id: selectedItem.id, quantity: count, unit_price: String(defaultPricePerItem(selectedItem)) }]);
     setFeedback({ kind: "ok", text: `${count} ${selectedItem.unit === "box" ? (count === 1 ? "box" : "boxes") : count === 1 ? "piece" : "pieces"} of ${selectedItem.name} added.` });
     setQuantity("1");
   }
@@ -112,7 +110,7 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
           customer_name: customer.name,
           customer_phone: customer.phone,
           payment_method: customer.payment,
-          lines,
+          lines: lines.map((line) => ({ ...line, unit_price: Number(line.unit_price) })),
         },
       });
       setDone(sale);
@@ -248,7 +246,7 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
                 <div className="overflow-x-auto rounded-lg border">
                   <table data-testid="out-lines" className="w-full text-sm">
                     <thead className="bg-muted/60 text-xs text-muted-foreground uppercase">
-                      <tr><th className="p-2 text-left">Product</th><th className="p-2 text-right">Quantity</th><th className="p-2 text-right">Price / item</th><th className="p-2 text-right">Amount</th><th /></tr>
+                      <tr><th className="p-2 text-left">Product</th><th className="p-2 text-right">Quantity</th><th className="p-2 text-right">Price / item (RWF)</th><th className="p-2 text-right">Amount</th><th /></tr>
                     </thead>
                     <tbody>
                       {lines.map((line) => {
@@ -261,8 +259,18 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
                               <div className="text-xs text-muted-foreground">{line.quantity} {item.unit === "box" ? (line.quantity === 1 ? "box" : "boxes") : (line.quantity === 1 ? "piece" : "pieces")}{item.unit === "box" ? ` · ${count} items` : ""}</div>
                             </td>
                             <td className="p-2 text-right tabular-nums">{count}</td>
-                            <td className="p-2 text-right tabular-nums">{money(pricePerItem(item))}</td>
-                            <td className="p-2 text-right font-medium tabular-nums">{money(count * pricePerItem(item))}</td>
+                            <td className="p-2">
+                              <Input
+                                aria-label={`Price per item for ${item.name} in RWF`}
+                                type="number"
+                                min={0}
+                                step={1}
+                                value={line.unit_price}
+                                onChange={(event) => setLines((current) => current.map((entry) => entry.item_id === line.item_id ? { ...entry, unit_price: event.target.value } : entry))}
+                                className="ml-auto h-9 w-32 text-right tabular-nums"
+                              />
+                            </td>
+                            <td className="p-2 text-right font-medium tabular-nums">{money(count * (Number(line.unit_price) || 0))}</td>
                             <td className="p-2"><button type="button" aria-label={`Remove ${item.name}`} className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => setLines((current) => current.filter((entry) => entry.item_id !== item.id))}><X className="size-4" /></button></td>
                           </tr>
                         );
@@ -291,7 +299,7 @@ export function CheckOutDialog({ open, onOpenChange, services, paymentMethods, i
 
             <DialogFooter>
               <Button type="button" variant="outline" size="lg" onClick={() => close(false)}>Cancel</Button>
-              <Button type="button" size="lg" className="bg-amber-600 hover:bg-amber-600/90" disabled={!lines.length || saving || (purpose === "repair" && !service)} onClick={finish}>
+              <Button type="button" size="lg" className="bg-amber-600 hover:bg-amber-600/90" disabled={!lines.length || !validPrices || saving || (purpose === "repair" && !service)} onClick={finish}>
                 {saving ? <LoaderCircle className="animate-spin" /> : <Receipt />}
                 {saving ? "Creating receipt…" : <>Check Out &amp; Create Receipt{lines.length ? ` (${money(amountToPay)} RWF)` : ""}</>}
               </Button>

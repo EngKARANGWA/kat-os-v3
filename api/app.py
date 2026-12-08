@@ -68,6 +68,28 @@ PART_CATEGORIES = ["Screen","Battery","Back Glass","Flex Cable","Other"]
 EXPENSE_CATEGORIES = ["Courier / Carrier","Money Transfer Fee","Transport","Customs","Rent","Salary","Utilities","Stock Expense","Other"]
 PAYMENT_METHODS = ["Cash","Mobile Money","Bank","Card","Other"]
 PRODUCT_TYPES = ["Finished","Semi-finished","Raw material"]
+APPLE_CATALOG = [
+    "iPhone 17 Pro Max", "iPhone 17 Pro", "iPhone 17", "iPhone Air",
+    "iPhone 16 Pro Max", "iPhone 16 Pro", "iPhone 16 Plus", "iPhone 16", "iPhone 16e",
+    "iPhone 15 Pro Max", "iPhone 15 Pro", "iPhone 15 Plus", "iPhone 15",
+    "iPhone 14 Pro Max", "iPhone 14 Pro", "iPhone 14 Plus", "iPhone 14",
+    "iPhone 13 Pro Max", "iPhone 13 Pro", "iPhone 13", "iPhone 13 mini",
+    "iPhone SE (3rd generation)", "iPod touch (7th generation)", "iPod touch (6th generation)",
+    "iPod classic", "iPod nano", "iPod shuffle",
+    "iPad Pro 13-inch", "iPad Pro 11-inch", "iPad Air 13-inch", "iPad Air 11-inch",
+    "iPad (11th generation)", "iPad mini", "Apple Pencil Pro", "Apple Pencil (USB-C)",
+    "MacBook Pro 16-inch", "MacBook Pro 14-inch", "MacBook Air 15-inch", "MacBook Air 13-inch",
+    "iMac 24-inch", "Mac mini", "Mac Studio", "Mac Pro",
+    "Apple Watch Ultra", "Apple Watch Series", "Apple Watch SE",
+    "AirPods 4", "AirPods 4 with Active Noise Cancellation", "AirPods Pro", "AirPods Max",
+    "HomePod", "HomePod mini", "Apple TV 4K",
+    "MagSafe Charger", "MagSafe Battery Pack", "USB-C to USB-C Cable", "USB-C to Lightning Cable",
+    "Lightning to USB Cable", "USB-C Power Adapter 20W", "USB-C Power Adapter 30W",
+    "USB-C Power Adapter 35W", "USB-C Power Adapter 70W", "USB-C Power Adapter 96W",
+    "Apple Watch Magnetic Charger", "AirTag", "AirTag 4-pack", "Magic Keyboard",
+    "Magic Mouse", "Magic Trackpad", "MacBook Sleeve", "iPhone Silicone Case",
+    "iPhone Clear Case", "iPad Smart Folio", "Apple Watch Sport Band",
+]
 CHECK_IN_REASONS = ["Received from supplier","Returned by customer","Found / stock count","Other"]
 CHECK_OUT_REASONS = ["Sold","Used in repair","Damaged","Returned to supplier","Lost / stock count","Other"]
 DOCUMENT_TYPES = ["Invoice","Proforma Invoice","Quotation / Estimate","Receipt","Warranty Card","Appointment Card","Repair Intake / Job Card","Device Collection / Delivery Card"]
@@ -705,7 +727,9 @@ def create_sale():
                 qty=stock_qty
                 what=product.name
                 items_per_box=1
-            price_per_item=item.selling_price//items_per_box
+            default_price=item.selling_price//items_per_box
+            price_per_item=num(raw,"unit_price",default_price)
+            if price_per_item<0: raise BadRequest("Unit price cannot be negative.")
             cost_per_item=item.cost_price//items_per_box
             move_stock(item,"out",stock_qty,reason,f"{number} · {purpose}")
             sale.lines.append(SaleLine(item_id=item.id,description=what,quantity=qty,unit_price=price_per_item,unit_cost=cost_per_item,amount=qty*price_per_item,device_serial=str(raw.get("device_serial") or "").strip()[:120] or None))
@@ -822,7 +846,18 @@ def product_fields(data,current=None):
 @app.get("/api/products")
 @login_required
 def products():
-    return jsonify(products=[product_json(pr) for pr in Product.query.order_by(Product.name).all()],types=PRODUCT_TYPES)
+    return jsonify(products=[product_json(pr) for pr in Product.query.order_by(Product.name).all()],types=PRODUCT_TYPES,apple_catalog=APPLE_CATALOG)
+@app.post("/api/products/seed-apple-catalog")
+@permission_required("products")
+def seed_apple_catalog():
+    existing={name.lower() for (name,) in db.session.query(Product.name).all()}
+    additions=[Product(name=name,product_type="Finished",purchase_price=0,selling_price=0,created_by=current_user().full_name)
+        for name in APPLE_CATALOG if name.lower() not in existing]
+    db.session.add_all(additions)
+    if additions:
+        audit(f"Loaded {len(additions)} products from the Apple starter catalog","Product")
+    db.session.commit()
+    return jsonify(added=len(additions),skipped=len(APPLE_CATALOG)-len(additions))
 @app.post("/api/products")
 @permission_required("products")
 def add_product():
