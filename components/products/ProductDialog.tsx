@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Save, ShoppingBag } from "lucide-react";
-import { ApiForm, Field, SelectField, SubmitButton } from "@/components/kat";
+import { ApiForm, Field, SelectField, SubmitButton, SuggestInput, type Suggestion } from "@/components/kat";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import { money } from "@/lib/format";
@@ -16,6 +16,11 @@ type Props = {
   product?: Product | null;
   types: string[];
   onSaved: () => Promise<void>;
+  /** Apple products and accessories (from the database) suggested while the name is typed. */
+  catalog?: string[];
+  accessories?: string[];
+  /** Names already on the Products page: not suggested again. */
+  existing?: string[];
 };
 
 /** Profit per item and margin, shown while the prices are typed. */
@@ -25,8 +30,9 @@ export function profitOf(purchase: number, selling: number) {
 }
 
 /** Add or edit a product: name, type (Finished / Semi-finished / Raw material), purchase price and selling price. */
-export function ProductDialog({ open, onOpenChange, product, types, onSaved }: Props) {
+export function ProductDialog({ open, onOpenChange, product, types, onSaved, catalog = [], accessories = [], existing = [] }: Props) {
   const editing = !!product;
+  const [name, setName] = useState("");
   const [purchase, setPurchase] = useState("");
   const [selling, setSelling] = useState("");
 
@@ -35,12 +41,19 @@ export function ProductDialog({ open, onOpenChange, product, types, onSaved }: P
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
+      setName(product?.name ?? "");
       setPurchase(product ? String(product.purchase_price) : "");
       setSelling(product ? String(product.selling_price) : "");
     }
   }
   const bothEntered = purchase !== "" && selling !== "";
   const { profit, margin } = profitOf(Number(purchase), Number(selling));
+  const taken = new Set(existing.map((n) => n.toLowerCase()));
+  const free = (n: string) => !taken.has(n.toLowerCase()) || n.toLowerCase() === product?.name.toLowerCase();
+  const suggestions: Suggestion[] = [
+    ...catalog.filter(free).map((value) => ({ value, group: "Apple product" })),
+    ...accessories.filter(free).map((value) => ({ value, group: "Accessory" })),
+  ];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -62,7 +75,17 @@ export function ProductDialog({ open, onOpenChange, product, types, onSaved }: P
             await onSaved();
           }}
         >
-          <Field full label="Product name" name="name" required autoFocus defaultValue={product?.name} placeholder="e.g. iPhone 13 Screen (OLED)" />
+          <SuggestInput
+            full
+            label="Product name"
+            name="name"
+            value={name}
+            onChange={setName}
+            suggestions={suggestions}
+            required
+            autoFocus
+            placeholder="Type to search: iPhone 15 Pro, screen, case, charger…"
+          />
           <SelectField
             full
             label="Type"

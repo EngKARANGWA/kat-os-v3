@@ -1,5 +1,8 @@
+"use client";
+
 import { Inbox } from "lucide-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Pagination, usePagination } from "./Pagination";
 
 export type Column<T> = {
   header: string;
@@ -12,41 +15,47 @@ type DataTableProps<T> = {
   rows: T[];
   rowKey: (row: T) => string | number;
   empty?: string;
+  /** Rows per page (default 20). 0 = show every row on one page. */
+  pageSize?: number;
 };
 
-/** Table (shadcn/ui) built from column definitions: <DataTable columns={[...]} rows={items} rowKey={(i) => i.id} /> */
-export function DataTable<T>({ columns, rows, rowKey, empty = "Nothing here yet." }: DataTableProps<T>) {
+/** Table (shadcn/ui) built from column definitions: <DataTable columns={[...]} rows={items} rowKey={(i) => i.id} />. Long lists are split into pages. */
+export function DataTable<T>({ columns, rows, rowKey, empty = "Nothing here yet.", pageSize = 20 }: DataTableProps<T>) {
+  const { visible, ...pages } = usePagination(rows, pageSize);
   return (
-    <Table>
-      <TableHeader>
-        <TableRow className="hover:bg-transparent">
-          {columns.map((c, i) => (
-            <TableHead key={i} className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              {c.header}
-            </TableHead>
-          ))}
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.length ? (
-          rows.map((row) => (
-            <TableRow key={rowKey(row)}>
-              {columns.map((c, i) => (
-                <TableCell key={i} className={c.className}>
-                  {c.cell(row)}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))
-        ) : (
+    <div className="flex flex-col gap-3">
+      <Table>
+        <TableHeader>
           <TableRow className="hover:bg-transparent">
-            <TableCell colSpan={columns.length} className="py-10 text-center text-muted-foreground">
-              <Inbox className="mx-auto mb-2 size-6 opacity-50" />
-              {empty}
-            </TableCell>
+            {columns.map((c, i) => (
+              <TableHead key={i} className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {c.header}
+              </TableHead>
+            ))}
           </TableRow>
-        )}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {visible.length ? (
+            visible.map((row) => (
+              <TableRow key={rowKey(row)}>
+                {columns.map((c, i) => (
+                  <TableCell key={i} className={c.className}>
+                    {c.cell(row)}
+                  </TableCell>
+                ))}
+              </TableRow>
+            ))
+          ) : (
+            <TableRow className="hover:bg-transparent">
+              <TableCell colSpan={columns.length} className="py-10 text-center text-muted-foreground">
+                <Inbox className="mx-auto mb-2 size-6 opacity-50" />
+                {empty}
+              </TableCell>
+            </TableRow>
+          )}
+        </TableBody>
+      </Table>
+      <Pagination {...pages} />
+    </div>
   );
 }

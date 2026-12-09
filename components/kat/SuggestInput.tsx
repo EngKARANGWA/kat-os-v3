@@ -32,7 +32,19 @@ export function SuggestInput({ label, name, value, onChange, onPick, suggestions
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const words = value.toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = suggestions.filter((s) => words.every((w) => `${s.label ?? s.value} ${s.hint ?? ""}`.toLowerCase().includes(w))).slice(0, 8);
+  // Groups keep their order; inside a group the closest come first: more typed words matching a whole word
+  // (e.g. "pro" = "Pro", not "Protector"), then shorter names.
+  const groups = [...new Set(suggestions.map((s) => s.group ?? ""))];
+  const wholeWords = (s: Suggestion) => {
+    const parts = (s.label ?? s.value).toLowerCase().split(/\s+/);
+    return words.filter((w) => parts.includes(w)).length;
+  };
+  const matches = suggestions
+    .filter((s) => words.every((w) => `${s.label ?? s.value} ${s.hint ?? ""}`.toLowerCase().includes(w)))
+    .map((s, i) => ({ s, i, group: groups.indexOf(s.group ?? ""), score: wholeWords(s), len: (s.label ?? s.value).length }))
+    .sort((a, b) => a.group - b.group || b.score - a.score || (words.length ? a.len - b.len : 0) || a.i - b.i)
+    .slice(0, 8)
+    .map((m) => m.s);
   const show = open && matches.length > 0 && !(matches.length === 1 && matches[0].value === value);
 
   function pick(s: Suggestion) {

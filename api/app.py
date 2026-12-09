@@ -883,6 +883,113 @@ def add_product():
     pr=Product(name=name,product_type=product_type,purchase_price=purchase_price,selling_price=selling_price,created_by=current_user().full_name)
     db.session.add(pr); db.session.flush(); audit(f"Added product {name}","Product",pr.id); db.session.commit()
     return jsonify(product=product_json(pr)),201
+# ---- Import products from an Excel (.xlsx) or CSV file ----
+IMPORT_COLUMNS={  # heading in the file (lower case, spaces/underscores ignored) -> field
+    "name":("name","product","productname","item","itemname"),
+    "product_type":("type","producttype"),
+    "purchase_price":("purchaseprice","purchase","buy","buyprice","buyingprice","cost","costprice"),
+    "selling_price":("sellingprice","selling","sell","sellprice","saleprice","price","retailprice"),
+}
+IMPORT_MAX_ROWS=5000
+def import_rows(upload):
+    """Read the first sheet of an .xlsx or .csv upload: returns (column map, [(row number, [cells])])."""
+    filename=(upload.filename or "").lower(); raw=upload.read()
+    if not raw: raise BadRequest("The file is empty.")
+    if len(raw)>5*1024*1024: raise BadRequest("The file is too big (5 MB at most).")
+    if filename.endswith(".csv"):
+        import csv
+        try: content=raw.decode("utf-8-sig")
+        except UnicodeDecodeError: content=raw.decode("latin-1")
+        rows=list(csv.reader(content.splitlines()))
+    elif filename.endswith((".xlsx",".xlsm")):
+        from openpyxl import load_workbook
+        try: wb=load_workbook(BytesIO(raw),read_only=True,data_only=True)
+        except Exception: raise BadRequest("Could not read this Excel file. Save it as .xlsx and try again.")
+        rows=[list(r) for r in wb.worksheets[0].iter_rows(values_only=True)]; wb.close()
+    else:
+        raise BadRequest("Choose an Excel file (.xlsx) or a CSV file.")
+    numbered=[(i+1,r) for i,r in enumerate(rows) if any(c not in (None,"") and str(c).strip() for c in r)]
+    if not numbered: raise BadRequest("The file has no rows.")
+    (_,header),data=numbered[0],numbered[1:]
+    key=lambda h:"".join(ch for ch in str(h or "").lower() if ch.isalnum())
+    cols={}
+    for i,h in enumerate(header):
+        for field,names in IMPORT_COLUMNS.items():
+            if key(h) in names and field not in cols: cols[field]=i
+    missing=[label for field,label in (("name","Name"),("purchase_price","Purchase price"),("selling_price","Selling price")) if field not in cols]
+    if missing: raise BadRequest(f"Column missing in the first row: {', '.join(missing)}. Download the template to see the headings.")
+    if len(data)>IMPORT_MAX_ROWS: raise BadRequest(f"Too many rows ({len(data)}). Import at most {IMPORT_MAX_ROWS} at a time.")
+    return cols,data
+def import_price(v):
+    if v is None or str(v).strip()=="": raise ValueError("is empty")
+    if isinstance(v,(int,float)): n=float(v)
+    else:
+        s="".join(ch for ch in str(v) if ch.isdigit() or ch in ".-")
+        if not s or s in ".-": raise ValueError("is not a number")
+        n=float(s)
+    if n<0: raise ValueError("cannot be negative")
+    return int(round(n))
+@app.get("/api/products/import-template")
+@permission_required("products")
+def product_import_template():
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    wb=Workbook(); ws=wb.active; ws.title="Products"
+    ws.append(["Name","Type","Purchase price","Selling price"])
+    for c in ws[1]: c.font=Font(bold=True)
+    ws.append(["iPhone 15 Pro Screen","Finished",80000,120000]); ws.append(["USB-C Power Adapter 20W","Finished",15000,25000])
+    for col,w in zip("ABCD",(40,16,18,18)): ws.column_dimensions[col].width=w
+    buf=BytesIO(); wb.save(buf); buf.seek(0)
+    return send_file(buf,mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",as_attachment=True,download_name="products-template.xlsx")
+@app.post("/api/products/import")
+@permission_required("products")
+def import_products():
+    """Add or update products from a file. With dry_run=1 nothing is saved: the rows are only checked and returned."""
+    upload=request.files.get("file")
+    if not upload: raise BadRequest("Choose a file to import.")
+    dry_run=request.form.get("dry_run")=="1"
+    cols,data=import_rows(upload)
+    existing={p.name.lower():p for p in Product.query.all()}
+    types={t.lower():t for t in PRODUCT_TYPES}
+    seen={}; rows=[]
+    for line,cells in data:
+        cell=lambda f:(cells[cols[f]] if f in cols and cols[f]<len(cells) else None)
+        name=str(cell("name") or "").strip()
+        r={"row":line,"name":name,"product_type":None,"purchase_price":None,"selling_price":None,"status":"error","message":""}
+        problems=[]
+        if not name: problems.append("Name is empty")
+        elif len(name)>150: problems.append("Name is longer than 150 characters")
+        elif name.lower() in seen: problems.append(f"Same name as row {seen[name.lower()]}")
+        t=str(cell("product_type") or "").strip()
+        if not t: r["product_type"]="Finished"
+        elif t.lower() in types: r["product_type"]=types[t.lower()]
+        else: problems.append("Type must be Finished, Semi-finished or Raw material")
+        for f,label in (("purchase_price","Purchase price"),("selling_price","Selling price")):
+            try: r[f]=import_price(cell(f))
+            except ValueError as e: problems.append(f"{label} {e}")
+        if problems:
+            r["message"]="; ".join(problems)
+        else:
+            seen[name.lower()]=line
+            p=existing.get(name.lower())
+            if not p: r["status"]="new"
+            elif (p.product_type,p.purchase_price,p.selling_price)==(r["product_type"],r["purchase_price"],r["selling_price"]): r["status"]="unchanged"
+            else:
+                r["status"]="update"
+                r["message"]=f"Was {p.product_type} · buy {p.purchase_price:,} · sell {p.selling_price:,}"
+        rows.append(r)
+    counts={s:sum(1 for r in rows if r["status"]==s) for s in ("new","update","unchanged","error")}
+    if not dry_run:
+        who=current_user().full_name
+        for r in rows:
+            if r["status"]=="new":
+                db.session.add(Product(name=r["name"],product_type=r["product_type"],purchase_price=r["purchase_price"],selling_price=r["selling_price"],created_by=who))
+            elif r["status"]=="update":
+                p=existing[r["name"].lower()]; p.product_type,p.purchase_price,p.selling_price=r["product_type"],r["purchase_price"],r["selling_price"]
+        if counts["new"] or counts["update"]:
+            audit(f"Imported products from {upload.filename}: {counts['new']} added, {counts['update']} updated","Product")
+        db.session.commit()
+    return jsonify(rows=rows,counts=counts,saved=not dry_run)
 @app.patch("/api/products/<int:product_id>")
 @permission_required("products")
 def update_product(product_id):

@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { LoaderCircle, ListPlus, Pencil, Plus } from "lucide-react";
+import { FileSpreadsheet, LoaderCircle, ListPlus, Pencil, Plus } from "lucide-react";
 import { useFlash } from "@/components/Flash";
 import { Async, DataTable, PageHeader, Panel, StatCard, StatGrid, useFilters } from "@/components/kat";
 import { DeleteProductButton } from "@/components/products/DeleteProductButton";
+import { ImportProductsDialog } from "@/components/products/ImportProductsDialog";
 import { ProductDialog, profitOf } from "@/components/products/ProductDialog";
 import { RequirePermission } from "@/components/Session";
 import { Badge } from "@/components/ui/badge";
@@ -22,10 +23,11 @@ const TYPE_STYLES: Record<string, string> = {
 
 function Products() {
   const flash = useFlash();
-  const { data, error, reload } = useApi<{ products: Product[]; types: string[] }>("/products");
+  const { data, error, reload } = useApi<{ products: Product[]; types: string[]; apple_catalog?: string[]; apple_accessories?: string[] }>("/products");
   const [editing, setEditing] = useState<Product | null>(null);
   const [open, setOpen] = useState(false);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const [importing, setImporting] = useState(false);
   const types = data?.types ?? [];
   const all = data?.products ?? [];
   const { rows, bar, filtering } = useFilters(
@@ -74,6 +76,10 @@ function Products() {
               <Button size="lg" variant="outline" onClick={loadAppleCatalog} disabled={loadingCatalog}>
                 {loadingCatalog ? <LoaderCircle className="animate-spin" /> : <ListPlus />}
                 {loadingCatalog ? "Loading catalog…" : "Load Apple Catalog"}
+              </Button>
+              <Button size="lg" variant="outline" onClick={() => setImporting(true)}>
+                <FileSpreadsheet />
+                Import Excel
               </Button>
               <Button size="lg" onClick={startAdd}>
                 <Plus />
@@ -134,7 +140,13 @@ function Products() {
           </>
         )}
       </Async>
-      <ProductDialog open={open} onOpenChange={setOpen} product={editing} types={types} onSaved={reload} />
+      <ProductDialog open={open} onOpenChange={setOpen} product={editing} types={types}
+        onSaved={reload}
+        catalog={data?.apple_catalog}
+        accessories={data?.apple_accessories}
+        existing={all.map((p) => p.name)}
+      />
+      <ImportProductsDialog open={importing} onOpenChange={setImporting} onSaved={reload} />
     </>
   );
 }

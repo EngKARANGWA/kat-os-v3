@@ -1,6 +1,7 @@
 "use client";
 
 import { Boxes, Package } from "lucide-react";
+import { Pagination, usePagination } from "@/components/kat";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import type { InventoryItem, Product } from "@/lib/types";
@@ -35,12 +36,13 @@ export function availabilityByProduct(items: InventoryItem[], products: Product[
 /** "Available by product" cards at the top of the Inventory page. */
 export function AvailableSummary({ items, products }: { items: InventoryItem[]; products: Product[] }) {
   const rows = availabilityByProduct(items, products);
+  const { visible, ...pages } = usePagination(rows, 8, [8, 16, 32, 64]);
   if (!rows.length) return null;
   return (
-    <section className="mb-6">
-      <h2 className="mb-3 text-sm font-semibold tracking-wide text-muted-foreground uppercase">Available by product</h2>
+    <section className="mb-6 flex flex-col gap-3">
+      <h2 className="text-sm font-semibold tracking-wide text-muted-foreground uppercase">Available by product</h2>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {rows.map((a) => (
+        {visible.map((a) => (
           <Card key={a.productId} data-available={a.name} className={cn("gap-1 px-4", a.total === 0 && "ring-destructive/40")}>
             <div className="flex items-start justify-between gap-2">
               <span className="font-medium">{a.name}</span>
@@ -66,6 +68,7 @@ export function AvailableSummary({ items, products }: { items: InventoryItem[]; 
           </Card>
         ))}
       </div>
+      <Pagination {...pages} label="Products per page" />
     </section>
   );
 }
