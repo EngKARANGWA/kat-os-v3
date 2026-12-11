@@ -1,8 +1,11 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
-import { CalendarDays, CalendarPlus, UserPlus, Users, Wrench } from "lucide-react";
+import { CalendarDays, CalendarPlus, FileSpreadsheet, UserPlus, Users, Wrench } from "lucide-react";
+import { ExportClientsDialog } from "@/components/clients/ExportClientsDialog";
 import { Async, DataTable, LinkButton, PageHeader, Panel, StatCard, StatGrid, useFilters } from "@/components/kat";
+import { Button } from "@/components/ui/button";
 import { todayISO } from "@/lib/constants";
 import { useApi } from "@/lib/api";
 import { fmtDate } from "@/lib/format";
@@ -27,15 +30,24 @@ export default function ClientsPage() {
   const today = todayISO();
   const thisMonth = today.slice(0, 7);
   const registeredOn = (c: Client) => c.created_at.slice(0, 10);
+  const [exporting, setExporting] = useState(false);
 
   return (
     <>
       <PageHeader
         title="Clients"
         action={
-          <LinkButton href="/clients/new" icon={<UserPlus />}>
-            Register
-          </LinkButton>
+          <div className="flex flex-wrap gap-2">
+            {data && (
+              <Button size="lg" variant="outline" onClick={() => setExporting(true)} disabled={all.length === 0}>
+                <FileSpreadsheet />
+                Export
+              </Button>
+            )}
+            <LinkButton href="/clients/new" icon={<UserPlus />}>
+              Register
+            </LinkButton>
+          </div>
         }
       />
       {data && (
@@ -74,6 +86,7 @@ export default function ClientsPage() {
           )}
         </Async>
       </Panel>
+      <ExportClientsDialog open={exporting} onOpenChange={setExporting} shownIds={rows.map((c) => c.id)} total={all.length} filtering={filtering} />
     </>
   );
 }

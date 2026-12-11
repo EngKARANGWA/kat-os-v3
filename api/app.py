@@ -414,6 +414,87 @@ def clients():
         repair_ids=[x.client_id for x in Repair.query.filter(db.or_(Repair.ticket_code.ilike(f"%{q}%"),Repair.serial_imei.ilike(f"%{q}%"))).all()]
         rows=rows.filter(db.or_(Client.full_name.ilike(f"%{q}%"),Client.phone.ilike(f"%{q}%"),Client.id.in_(ids+repair_ids)))
     return jsonify(clients=[client_json(c,lookup=True) for c in rows.order_by(Client.created_at.desc()).all()])
+def kigali_time(dt): return dt.replace(tzinfo=timezone.utc).astimezone(KIGALI).replace(tzinfo=None) if dt else None
+def _open_repairs(c): return [r for r in c.repairs if r.status not in ("Collected","Cancelled")]
+def _last_repair(c): return max((r.created_at for r in c.repairs if r.created_at),default=None)
+# Columns the client export can include: key -> (heading, kind, width, value). kind: text | number | money | date
+CLIENT_EXPORT_COLUMNS={
+    "id":("Client ID","number",10,lambda c:c.id),
+    "name":("Name","text",28,lambda c:c.full_name),
+    "phone":("Phone","text",18,lambda c:c.phone),
+    "email":("Email","text",28,lambda c:c.email or ""),
+    "address":("Address","text",30,lambda c:c.address or ""),
+    "devices":("Devices","text",45,lambda c:", ".join(f"{d.model or d.category}{f' ({d.serial_imei})' if d.serial_imei else ''}" for d in c.devices)),
+    "device_count":("Device count","number",13,lambda c:len(c.devices)),
+    "repairs":("Repairs","number",10,lambda c:len(c.repairs)),
+    "open_repairs":("Open repairs","number",13,lambda c:len(_open_repairs(c))),
+    "tickets":("Repair tickets","text",30,lambda c:", ".join(r.ticket_code for r in sorted(c.repairs,key=lambda r:r.id) if r.ticket_code)),
+    "last_repair":("Last repair","date",18,_last_repair),
+    "total_paid":("Total paid (RWF)","money",17,lambda c:sum(p.amount or 0 for r in c.repairs for p in r.payments)),
+    "registered":("Registered","date",18,lambda c:c.created_at),
+}
+CLIENT_EXPORT_DEFAULT=["name","phone","email","address","devices","repairs","open_repairs","registered"]
+def csv_safe(v):
+    """A CSV cell that spreadsheets will not run as a formula (keeps phone numbers like +250… as they are)."""
+    s=str(v)
+    if s[:1] in ("=","@","\t","\r") or (s[:1] in "+-" and not s[1:2].isdigit()): return "'"+s
+    return s
+@app.get("/api/clients/export-columns")
+@permission_required("clients","repairs")
+def client_export_columns():
+    return jsonify(columns=[{"key":k,"label":v[0]} for k,v in CLIENT_EXPORT_COLUMNS.items()],default=CLIENT_EXPORT_DEFAULT)
+@app.post("/api/clients/export")
+@permission_required("clients","repairs")
+def export_clients():
+    """Excel (or CSV) file of clients. Body: ids (the clients to include; leave out for all), columns (keys of
+    CLIENT_EXPORT_COLUMNS, in the order wanted; leave out for the default set), format ("xlsx" or "csv")."""
+    data=body()
+    keys=data.get("columns") or CLIENT_EXPORT_DEFAULT
+    if not isinstance(keys,list) or not all(isinstance(k,str) and k in CLIENT_EXPORT_COLUMNS for k in keys):
+        raise BadRequest("Unknown column in the export.")
+    keys=list(dict.fromkeys(keys))  # no column twice
+    fmt=data.get("format") or "xlsx"
+    if fmt not in ("xlsx","csv"): raise BadRequest("Format must be xlsx or csv.")
+    rows=Client.query.options(selectinload(Client.repairs).selectinload(Repair.payments),selectinload(Client.devices))
+    ids=data.get("ids")
+    if ids is not None:
+        if not isinstance(ids,list): raise BadRequest("Invalid client list.")
+        try: ids=[int(i) for i in ids]
+        except (TypeError,ValueError): raise BadRequest("Invalid client list.")
+        if not ids: raise BadRequest("There are no clients to export.")
+        rows=rows.filter(Client.id.in_(ids))
+    rows=rows.order_by(Client.created_at.desc()).all()
+    cols=[CLIENT_EXPORT_COLUMNS[k] for k in keys]
+    values=[[(kigali_time(fn(c)) if kind=="date" else fn(c)) for (_,kind,_,fn) in cols] for c in rows]
+    name=f"kat-clients-{kigali_today().isoformat()}.{fmt}"
+    if fmt=="csv":
+        import csv, io
+        out=io.StringIO(); w=csv.writer(out)
+        w.writerow([h for (h,_,_,_) in cols])
+        for vals in values:
+            w.writerow([("" if v is None else v.strftime("%Y-%m-%d %H:%M") if hasattr(v,"strftime") else csv_safe(v) if isinstance(v,str) else v) for v in vals])
+        buf=BytesIO(("\ufeff"+out.getvalue()).encode("utf-8"))  # BOM: Excel opens it as UTF-8
+        mimetype="text/csv"
+    else:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+        from openpyxl.utils import get_column_letter
+        wb=Workbook(); ws=wb.active; ws.title="Clients"
+        ws.append([h for (h,_,_,_) in cols])
+        for c in ws[1]: c.font=Font(bold=True,color="FFFFFF"); c.fill=PatternFill("solid",fgColor="0E7490")
+        for vals in values:
+            ws.append(vals)
+            for cell,(_,kind,_,_) in zip(ws[ws.max_row],cols):
+                if kind=="text": cell.data_type="s"  # exactly as typed: never a formula, keeps "+250…" and leading zeros
+                elif kind=="date": cell.number_format="dd mmm yyyy hh:mm"
+                elif kind=="money": cell.number_format="#,##0"
+        for i,(_,_,width,_) in enumerate(cols,1): ws.column_dimensions[get_column_letter(i)].width=width
+        ws.freeze_panes="A2"; ws.auto_filter.ref=f"A1:{get_column_letter(len(cols))}{max(ws.max_row,1)}"
+        buf=BytesIO(); wb.save(buf)
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    buf.seek(0)
+    audit(f"Exported {len(rows)} clients to {fmt.upper()} ({', '.join(h for (h,_,_,_) in cols)})","Client"); db.session.commit()
+    return send_file(buf,mimetype=mimetype,as_attachment=True,download_name=name)
 @app.post("/api/clients")
 @permission_required("clients","repairs")
 def new_client():
