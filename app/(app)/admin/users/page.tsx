@@ -21,8 +21,8 @@ function Users() {
   const { rows, bar, filtering } = useFilters(
     data?.users ?? [],
     {
-      placeholder: "Search name, username, email…",
-      search: (u) => [u.full_name, u.username, u.work_email],
+      placeholder: "Search name, username, email, phone…",
+      search: (u) => [u.full_name, u.username, u.work_email, u.phone],
       filters: [
         { kind: "select", key: "role", label: "Roles", value: (u) => u.role, options: data?.roles },
         { kind: "select", key: "branch", label: "Branches", value: (u) => u.branch },
@@ -72,6 +72,7 @@ function Users() {
                     },
                     { header: "Username", cell: (u) => u.username },
                     { header: "Email", cell: (u) => u.work_email || "—" },
+                    { header: "Phone", cell: (u) => u.phone || "—" },
                     { header: "Role", cell: (u) => <Badge variant={u.is_manager ? "default" : "secondary"}>{u.role}</Badge> },
                     {
                       header: "Permissions",

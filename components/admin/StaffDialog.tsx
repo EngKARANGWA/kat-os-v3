@@ -80,6 +80,7 @@ export function StaffDialog({ open, onOpenChange, user, meId, roles, permissions
           <Field label="Full name" name="full_name" required autoFocus defaultValue={user?.full_name} />
           <Field label="Username" name="username" required autoComplete="off" defaultValue={user?.username} />
           <Field label="Work email" type="email" name="work_email" placeholder="name@kat.com" defaultValue={user?.work_email ?? ""} />
+          <Field label="Phone (for SMS)" type="tel" name="phone" placeholder="07XX XXX XXX" defaultValue={user?.phone ?? ""} />
           <Field
             label="Password"
             type="password"

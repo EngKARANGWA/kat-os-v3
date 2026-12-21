@@ -13,6 +13,7 @@ const PAGES: [prefix: string, need: Need][] = [
   ["/services", ["services"]],
   ["/terms", ["repairs"]],
   ["/notifications", ["notifications"]],
+  ["/sms", ["sms"]],
   ["/reports", ["reports"]],
   ["/products", ["products"]],
   ["/expenses", ["expenses"]],

@@ -5,12 +5,13 @@ import { ApiForm, Async, Button, DataTable, Field, PageHeader, Panel, SubmitButt
 import { Badge } from "@/components/ui/badge";
 import { useFlash } from "@/components/Flash";
 import { useMe } from "@/components/Session";
+import { can } from "@/lib/permissions";
 import { api, useApi } from "@/lib/api";
 import { fmtDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type Notification = { id: number; channel: string; recipient: string; message: string; status: string; created_at: string };
-type Data = { notifications: Notification[]; email_ready: boolean; email_from: string };
+type Data = { notifications: Notification[]; email_ready: boolean; email_from: string; sms_ready?: boolean; sms_sender?: string };
 
 const STATUS_STYLES: Record<string, string> = {
   Sent: "bg-emerald-100 text-emerald-800",
@@ -55,7 +56,7 @@ export default function NotificationsPage() {
               {d.email_ready
                 ? `Email delivery is active (sending from ${d.email_from}). Clients with an email address are emailed on every repair status change.`
                 : "Email delivery is not configured yet. Set RESEND_API_KEY to send emails automatically."}{" "}
-              SMS/WhatsApp messages stay queued until a provider is connected.
+              {d.sms_ready ? `SMS delivery is active through Pindo (sender ${d.sms_sender}): queued SMS can be sent with the Send button.` : "SMS stays queued until Pindo is connected (set PINDO_TOKEN)."}
             </p>
             {me.is_manager && (
               <Panel title="Test Email" className="mb-6">
@@ -80,9 +81,8 @@ export default function NotificationsPage() {
                   {
                     header: "",
                     cell: (n) =>
-                      n.channel === "Email" &&
                       n.status !== "Sent" &&
-                      d.email_ready && (
+                      ((n.channel === "Email" && d.email_ready) || (n.channel.startsWith("SMS") && d.sms_ready && can(me, "sms"))) && (
                         <Button size="default" variant="outline" onClick={() => send(n.id)}>
                           <Send />
                           Send

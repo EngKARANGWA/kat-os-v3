@@ -39,6 +39,11 @@ if database_url.startswith("postgresql"):
     app.config["SQLALCHEMY_ENGINE_OPTIONS"]["connect_args"] = {"connect_timeout": 15, "keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3}
 db = SQLAlchemy(app)
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
+# SMS through Pindo (pindo.io). PINDO_TOKEN: the API token from your Pindo account. PINDO_SENDER: your approved sender name.
+PINDO_TOKEN = os.getenv("PINDO_TOKEN", "").strip()
+PINDO_SENDER = os.getenv("PINDO_SENDER", "PindoTest").strip() or "PindoTest"
+PINDO_URL = os.getenv("PINDO_URL", "https://api.pindo.io").rstrip("/")
+SMS_MAX_RECIPIENTS = 200
 EMAIL_FROM = os.getenv("KAT_EMAIL_FROM", "Kigali Apple Tech <notifications@kigaliappletech.com>")
 EMAIL_REPLY_TO = os.getenv("KAT_EMAIL_REPLY_TO", "")
 SHOP_PHONE = "0788 882 114"
@@ -56,10 +61,11 @@ PERMISSIONS = [
     {"key":"services","label":"Services & prices","description":"Add services and change prices","group":"Daily work"},
     {"key":"notifications","label":"Notifications","description":"See and send client messages","group":"Daily work"},
     {"key":"reports","label":"Reports","description":"Repair and revenue reports","group":"Daily work"},
+    {"key":"sms","label":"Send SMS","description":"Text clients from the Send SMS page (each SMS costs money). Managers can also text staff and any number","group":"Daily work"},
     {"key":"finance","label":"Sales & profit","description":"Today's sales, costs and profit on the dashboard","group":"Management"},
     {"key":"products","label":"Products","description":"Add, edit and delete products","group":"Management"},
     {"key":"expenses","label":"Expenses","description":"Record and see expenses","group":"Management"},
-]
+    ]
 PERMISSION_KEYS = [p["key"] for p in PERMISSIONS]
 DAILY_WORK = [p["key"] for p in PERMISSIONS if p["group"]=="Daily work"]
 ROLE_PERMISSIONS = {"General Manager":PERMISSION_KEYS,"Receptionist":DAILY_WORK,"Technician":DAILY_WORK}
@@ -124,7 +130,7 @@ TERMS = {
 class Branch(db.Model):
     id=db.Column(db.Integer,primary_key=True); name=db.Column(db.String(100),nullable=False); location=db.Column(db.String(180)); phone=db.Column(db.String(40)); active=db.Column(db.Boolean,default=True)
 class User(db.Model):
-    id=db.Column(db.Integer,primary_key=True); full_name=db.Column(db.String(120),nullable=False); username=db.Column(db.String(80),unique=True,nullable=False); password_hash=db.Column(db.String(255),nullable=False); role=db.Column(db.String(30),default="Technician"); work_email=db.Column(db.String(120)); branch_id=db.Column(db.Integer,db.ForeignKey("branch.id")); active=db.Column(db.Boolean,default=True)
+    id=db.Column(db.Integer,primary_key=True); full_name=db.Column(db.String(120),nullable=False); username=db.Column(db.String(80),unique=True,nullable=False); password_hash=db.Column(db.String(255),nullable=False); role=db.Column(db.String(30),default="Technician"); work_email=db.Column(db.String(120)); phone=db.Column(db.String(30)); branch_id=db.Column(db.Integer,db.ForeignKey("branch.id")); active=db.Column(db.Boolean,default=True)
     permissions=db.Column(db.Text)  # comma-separated keys from PERMISSIONS; empty column = the role's defaults
     branch=db.relationship("Branch")
 class Client(db.Model):
@@ -295,6 +301,34 @@ def send_email(to,subject,text_):
         except ValueError: detail=raw
         return False,f"Email provider error {e.code}: {detail[:200]}"
     except Exception as e: return False,f"Email sending failed: {str(e)[:200]}"
+def normalize_phone(raw):
+    """A phone number in international form (+2507XXXXXXXX), or None. Rwandan local numbers (07…, 7…) get +250."""
+    s=str(raw or "").strip()
+    digits="".join(ch for ch in s if ch.isdigit())
+    if s.startswith("+"): out="+"+digits
+    elif digits.startswith("00"): out="+"+digits[2:]
+    elif digits.startswith("250") and len(digits)==12: out="+"+digits
+    elif digits.startswith("07") and len(digits)==10: out="+250"+digits[1:]
+    elif digits.startswith("7") and len(digits)==9: out="+250"+digits
+    else: return None
+    return out if 11<=len(out)<=16 else None
+def send_sms(to,text_):
+    """Send one SMS through Pindo. Returns (ok, sms id or error message). Never retried, so nothing is sent twice."""
+    if not PINDO_TOKEN: return False,"SMS is not set up (PINDO_TOKEN missing)."
+    payload={"to":to,"text":text_,"sender":PINDO_SENDER}
+    req=urllib.request.Request(f"{PINDO_URL}/v1/sms/",data=json.dumps(payload).encode(),method="POST",headers={"Authorization":f"Bearer {PINDO_TOKEN}","Content-Type":"application/json","User-Agent":"kat-os/1.0"})
+    try:
+        with urllib.request.urlopen(req,timeout=15) as resp:
+            data=json.loads(resp.read() or b"{}")
+            return True,str(data.get("sms_id") or data.get("status") or "sent")
+    except urllib.error.HTTPError as e:
+        raw=e.read().decode(errors="replace")
+        try:
+            j=json.loads(raw); detail=next((str(j[k]) for k in ("message","error","detail","msg") if isinstance(j,dict) and j.get(k)),raw)
+        except ValueError: detail=raw
+        hint={401:" (check PINDO_TOKEN)",409:" (number, country or network not accepted)"}.get(e.code,"")
+        return False,f"SMS provider error {e.code}{hint}: {detail[:200]}"
+    except Exception as e: return False,f"SMS sending failed: {str(e)[:200]}"
 def queue_status_notification(r):
     msg=f"Kigali Apple Tech: {r.ticket_code} ({r.device}) status is now {r.status}."
     db.session.add(Notification(repair_id=r.id,channel="SMS/WhatsApp",recipient=r.client.phone,message=msg,status="Queued"))
@@ -302,8 +336,14 @@ def queue_status_notification(r):
         n=Notification(repair_id=r.id,channel="Email",recipient=r.client.email,message=status_email_text(r),status="Queued"); db.session.add(n)
         send_real_notification_if_configured(n)
 def send_real_notification_if_configured(n):
-    # Email is sent through Resend. SMS/WhatsApp stay queued until a provider is connected.
-    if n.channel!="Email": return False,"Only email delivery is connected."
+    # Email is sent through Resend, SMS through Pindo (when PINDO_TOKEN is set). WhatsApp is not connected.
+    if n.channel in ("SMS","SMS/WhatsApp"):
+        to=normalize_phone(n.recipient)
+        if not to: n.status="Failed"; return False,f"Invalid phone number: {n.recipient}"
+        if not PINDO_TOKEN: return False,"SMS is not set up (PINDO_TOKEN missing)."
+        ok,info=send_sms(to,n.message); n.status="Sent" if ok else "Failed"
+        return ok,info
+    if n.channel!="Email": return False,"Only email and SMS delivery are connected."
     if not RESEND_API_KEY: return False,"Email is not configured (RESEND_API_KEY missing)."
     r=db.session.get(Repair,n.repair_id) if n.repair_id else None
     ok,info=send_email(n.recipient,f"Update on your repair {r.ticket_code}" if r else "Kigali Apple Tech",n.message)
@@ -311,7 +351,7 @@ def send_real_notification_if_configured(n):
     return ok,info
 
 # ---------- JSON shapes ----------
-def user_json(u): return {"id":u.id,"full_name":u.full_name,"username":u.username,"role":u.role,"work_email":u.work_email,"branch_id":u.branch_id,"branch":u.branch.name if u.branch else None,"active":u.active,"is_manager":is_manager(u),"permissions":permissions_of(u),"custom_permissions":u.permissions is not None and not is_manager(u)}
+def user_json(u): return {"id":u.id,"full_name":u.full_name,"username":u.username,"role":u.role,"work_email":u.work_email,"phone":u.phone,"branch_id":u.branch_id,"branch":u.branch.name if u.branch else None,"active":u.active,"is_manager":is_manager(u),"permissions":permissions_of(u),"custom_permissions":u.permissions is not None and not is_manager(u)}
 def branch_json(b): return {"id":b.id,"name":b.name,"location":b.location,"phone":b.phone,"active":b.active}
 def client_json(c,lookup=False):
     out={"id":c.id,"full_name":c.full_name,"phone":c.phone,"email":c.email,"address":c.address,"created_at":iso(c.created_at),"repair_count":len(c.repairs)}
@@ -907,17 +947,88 @@ def add_service():
     return jsonify(ok=True),201
 
 # ---------- Notifications ----------
+# ---- Send SMS to chosen clients and staff ----
+@app.get("/api/sms/recipients")
+@permission_required("sms")
+def sms_recipients():
+    full=is_manager(current_user())  # only managers text staff and numbers that are not clients
+    clients_=Client.query.options(selectinload(Client.repairs)).order_by(Client.full_name).all()
+    staff=User.query.options(joinedload(User.branch)).filter(User.active.is_(True)).order_by(User.full_name).all() if full else []
+    return jsonify(
+        clients=[{"id":c.id,"name":c.full_name,"phone":c.phone,"valid":bool(normalize_phone(c.phone)),
+                  "open_repairs":sum(1 for r in c.repairs if r.status not in ("Collected","Cancelled")),"registered":iso(c.created_at)} for c in clients_],
+        staff=[{"id":u.id,"name":u.full_name,"phone":u.phone or "","valid":bool(normalize_phone(u.phone)),"role":u.role,"branch":u.branch.name if u.branch else None} for u in staff],
+        configured=bool(PINDO_TOKEN),sender=PINDO_SENDER,max_recipients=SMS_MAX_RECIPIENTS,full=full)
+def sms_targets(data):
+    """The people to text: [(kind, id, name, phone as saved, phone to send to or None)], each number once."""
+    def ids(key):
+        v=data.get(key) or []
+        if not isinstance(v,list): raise BadRequest("Invalid recipient list.")
+        try: return [int(i) for i in v]
+        except (TypeError,ValueError): raise BadRequest("Invalid recipient list.")
+    people=[("client",c.id,c.full_name,c.phone) for c in (Client.query.filter(Client.id.in_(ids("clients"))).order_by(Client.full_name).all() if ids("clients") else [])]
+    people+=[("staff",u.id,u.full_name,u.phone or "") for u in (User.query.filter(User.id.in_(ids("staff"))).order_by(User.full_name).all() if ids("staff") else [])]
+    extra=data.get("numbers") or []
+    if not isinstance(extra,list): raise BadRequest("Invalid phone number list.")
+    people+=[("number",None,"",str(n).strip()) for n in extra if str(n).strip()]
+    seen=set(); out=[]
+    for kind,id_,name,phone in people:
+        to=normalize_phone(phone)
+        if to and to in seen: continue
+        if to: seen.add(to)
+        out.append((kind,id_,name,phone,to))
+    return out
+def sms_text_for(template,name):
+    """The message for one person: {name} / {first_name} filled in (left out neatly when there is no name)."""
+    import re
+    first=(name or "").split()[0] if (name or "").split() else ""
+    out=template.replace("{name}",name or "").replace("{first_name}",first)
+    out=re.sub(r"[ \t]+([,.!?;:])",r"\1",out)  # "Hello , ready" -> "Hello, ready"
+    return re.sub(r"[ \t]{2,}"," ",out).strip()
+@app.post("/api/sms/send")
+@permission_required("sms")
+def sms_send():
+    """Body: message, clients (ids), staff (ids), numbers (extra phone numbers), dry_run. {name} / {first_name} are
+    replaced for each person. dry_run=true only checks the numbers. Every message sent is kept in Notifications."""
+    data=body(); template=str(data.get("message") or "").strip()
+    if not template: raise BadRequest("Write the message first.")
+    if len(template)>918: raise BadRequest("The message is too long (918 characters at most, 6 SMS).")
+    if not is_manager(current_user()) and (data.get("staff") or data.get("numbers")):
+        raise Forbidden("You can text clients only. Texting staff or other numbers is for managers.")
+    targets=sms_targets(data)
+    valid=[t for t in targets if t[4]]
+    if not targets: raise BadRequest("Choose at least one person or add a phone number.")
+    if len(valid)>SMS_MAX_RECIPIENTS: raise BadRequest(f"Too many recipients ({len(valid)}). Send to at most {SMS_MAX_RECIPIENTS} at a time.")
+    if data.get("dry_run"):
+        return jsonify(recipients=[{"kind":k,"id":i,"name":n,"phone":p,"to":to,"valid":bool(to)} for k,i,n,p,to in targets],valid=len(valid),invalid=len(targets)-len(valid))
+    if not PINDO_TOKEN: raise BadRequest("SMS is not set up yet: add PINDO_TOKEN (your Pindo API token) to the server settings.")
+    from concurrent.futures import ThreadPoolExecutor
+    texts=[sms_text_for(template,n) for (_,_,n,_,_) in valid]
+    with ThreadPoolExecutor(max_workers=5) as pool:  # several at once so a long list finishes in time
+        sent=list(pool.map(lambda pair:send_sms(*pair),[(t[4],txt) for t,txt in zip(valid,texts)]))
+    results=[]
+    for (kind,id_,name,phone,to),txt,(ok,info) in zip(valid,texts,sent):
+        db.session.add(Notification(channel="SMS",recipient=to,message=txt,status="Sent" if ok else "Failed"))
+        results.append({"kind":kind,"id":id_,"name":name,"phone":phone,"to":to,"ok":ok,"info":info})
+    for kind,id_,name,phone,to in targets:
+        if not to: results.append({"kind":kind,"id":id_,"name":name,"phone":phone,"to":None,"ok":False,"info":"Invalid phone number: not sent"})
+    ok_count=sum(1 for r in results if r["ok"])
+    audit(f"Sent SMS to {ok_count} of {len(results)} recipients","Notification"); db.session.commit()
+    return jsonify(results=results,sent=ok_count,failed=len(results)-ok_count)
 @app.get("/api/notifications")
 @permission_required("notifications")
 def notifications():
-    return jsonify(notifications=[{"id":n.id,"repair_id":n.repair_id,"channel":n.channel,"recipient":n.recipient,"message":n.message,"status":n.status,"created_at":iso(n.created_at)} for n in Notification.query.order_by(Notification.created_at.desc()).limit(1000).all()],email_ready=bool(RESEND_API_KEY),email_from=EMAIL_FROM)
+    return jsonify(notifications=[{"id":n.id,"repair_id":n.repair_id,"channel":n.channel,"recipient":n.recipient,"message":n.message,"status":n.status,"created_at":iso(n.created_at)} for n in Notification.query.order_by(Notification.created_at.desc()).limit(1000).all()],email_ready=bool(RESEND_API_KEY),email_from=EMAIL_FROM,sms_ready=bool(PINDO_TOKEN),sms_sender=PINDO_SENDER)
 @app.post("/api/notifications/<int:notification_id>/send")
 @permission_required("notifications")
 def resend_notification(notification_id):
-    n=db.get_or_404(Notification,notification_id,description="Notification not found."); ok,info=send_real_notification_if_configured(n)
+    n=db.get_or_404(Notification,notification_id,description="Notification not found.")
+    is_sms=n.channel in ("SMS","SMS/WhatsApp")
+    if is_sms and not can(current_user(),"sms"): raise Forbidden("Sending SMS needs the Send SMS permission.")
+    ok,info=send_real_notification_if_configured(n)
     audit(f"Resent {n.channel} notification ({n.status})","Notification",n.id); db.session.commit()
     if not ok: raise BadRequest(info)
-    return jsonify(ok=True,message="Email sent.")
+    return jsonify(ok=True,message="SMS sent." if is_sms else "Email sent.")
 @app.post("/api/notifications/test")
 @admin_required
 def test_email():
@@ -1114,7 +1225,7 @@ def add_user():
     password=str(data.get("password") or "")
     if len(password)<6: raise BadRequest("The password needs at least 6 characters.")
     username=required(data,"username","Username"); check_username(username)
-    u=User(full_name=required(data,"full_name","Full name"),username=username,password_hash=generate_password_hash(password),role=role,work_email=text(data,"work_email"),branch_id=optional_id(data,"branch_id"),permissions=read_permissions(data,role) if "permissions" in data else None)
+    u=User(full_name=required(data,"full_name","Full name"),username=username,password_hash=generate_password_hash(password),role=role,work_email=text(data,"work_email"),phone=text(data,"phone") or None,branch_id=optional_id(data,"branch_id"),permissions=read_permissions(data,role) if "permissions" in data else None)
     db.session.add(u); db.session.flush(); audit(f"Created staff user {u.username} ({role})","User",u.id); db.session.commit()
     return jsonify(user=user_json(u)),201
 @app.patch("/api/users/<int:user_id>")
@@ -1132,6 +1243,7 @@ def edit_user(user_id):
         username=required(data,"username","Username"); check_username(username,u); u.username=username
     if "full_name" in data: u.full_name=required(data,"full_name","Full name")
     if "work_email" in data: u.work_email=text(data,"work_email")
+    if "phone" in data: u.phone=text(data,"phone") or None
     if "branch_id" in data: u.branch_id=optional_id(data,"branch_id")
     password=str(data.get("password") or "")
     if password:
@@ -1199,6 +1311,9 @@ def upgrade_schema():
             with db.engine.begin() as conn:
                 for n,sql in missing: conn.execute(db.text(f"ALTER TABLE inventory_item ADD COLUMN {n} {sql}"))
             app.logger.warning("Upgraded the inventory_item table: added %s.", ", ".join(n for n,_ in missing))
+    if "user" in tables and "phone" not in {c["name"] for c in insp.get_columns("user")}:
+        with db.engine.begin() as conn: conn.execute(db.text('ALTER TABLE "user" ADD COLUMN phone VARCHAR(30)'))
+        app.logger.warning("Upgraded the user table: added phone.")
     if "user" in tables and "permissions" not in {c["name"] for c in insp.get_columns("user")}:
         with db.engine.begin() as conn: conn.execute(db.text('ALTER TABLE "user" ADD COLUMN permissions TEXT'))
         app.logger.warning("Upgraded the user table: added permissions.")

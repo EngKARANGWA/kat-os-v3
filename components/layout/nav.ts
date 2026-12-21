@@ -1,5 +1,6 @@
 import {
   Bell,
+  MessageSquareText,
   Building2,
   ChartColumn,
   FileText,
@@ -32,6 +33,7 @@ export const NAV: NavItem[] = [
   { href: "/services", label: "Services & Prices", icon: Tags },
   { href: "/terms", label: "Repair T&Cs", icon: ScrollText },
   { href: "/notifications", label: "Notifications", icon: Bell },
+  { href: "/sms", label: "Send SMS", icon: MessageSquareText },
   { href: "/reports", label: "Reports", icon: ChartColumn },
 ];
 

@@ -4,6 +4,8 @@ export type User = {
   username: string;
   role: string;
   work_email: string | null;
+  /** Mobile number, used for SMS. */
+  phone?: string | null;
   branch_id: number | null;
   branch: string | null;
   active: boolean;
