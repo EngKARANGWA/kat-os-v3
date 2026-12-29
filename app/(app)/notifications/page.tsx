@@ -56,7 +56,7 @@ export default function NotificationsPage() {
               {d.email_ready
                 ? `Email delivery is active (sending from ${d.email_from}). Clients with an email address are emailed on every repair status change.`
                 : "Email delivery is not configured yet. Set RESEND_API_KEY to send emails automatically."}{" "}
-              {d.sms_ready ? `SMS delivery is active through Pindo (sender ${d.sms_sender}): queued SMS can be sent with the Send button.` : "SMS stays queued until Pindo is connected (set PINDO_TOKEN)."}
+              {d.sms_ready ? `SMS delivery is active through Pindo (sender ${d.sms_sender || "Pindo default"}): queued SMS can be sent with the Send button.` : "SMS stays queued until Pindo is connected (set PINDO_TOKEN)."}
             </p>
             {me.is_manager && (
               <Panel title="Test Email" className="mb-6">

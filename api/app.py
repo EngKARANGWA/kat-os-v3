@@ -41,7 +41,7 @@ db = SQLAlchemy(app)
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
 # SMS through Pindo (pindo.io). PINDO_TOKEN: the API token from your Pindo account. PINDO_SENDER: your approved sender name.
 PINDO_TOKEN = os.getenv("PINDO_TOKEN", "").strip()
-PINDO_SENDER = os.getenv("PINDO_SENDER", "PindoTest").strip() or "PindoTest"
+PINDO_SENDER = os.getenv("PINDO_SENDER", "").strip()  # empty: Pindo uses the account's default sender
 PINDO_URL = os.getenv("PINDO_URL", "https://api.pindo.io").rstrip("/")
 SMS_MAX_RECIPIENTS = 200
 EMAIL_FROM = os.getenv("KAT_EMAIL_FROM", "Kigali Apple Tech <notifications@kigaliappletech.com>")
@@ -315,7 +315,8 @@ def normalize_phone(raw):
 def send_sms(to,text_):
     """Send one SMS through Pindo. Returns (ok, sms id or error message). Never retried, so nothing is sent twice."""
     if not PINDO_TOKEN: return False,"SMS is not set up (PINDO_TOKEN missing)."
-    payload={"to":to,"text":text_,"sender":PINDO_SENDER}
+    payload={"to":to,"text":text_}
+    if PINDO_SENDER: payload["sender"]=PINDO_SENDER
     req=urllib.request.Request(f"{PINDO_URL}/v1/sms/",data=json.dumps(payload).encode(),method="POST",headers={"Authorization":f"Bearer {PINDO_TOKEN}","Content-Type":"application/json","User-Agent":"kat-os/1.0"})
     try:
         with urllib.request.urlopen(req,timeout=15) as resp:
@@ -327,6 +328,7 @@ def send_sms(to,text_):
             j=json.loads(raw); detail=next((str(j[k]) for k in ("message","error","detail","msg") if isinstance(j,dict) and j.get(k)),raw)
         except ValueError: detail=raw
         hint={401:" (check PINDO_TOKEN)",409:" (number, country or network not accepted)"}.get(e.code,"")
+        if "sender" in detail.lower(): hint=f" (sender name “{PINDO_SENDER or 'default'}” is not approved on your Pindo account: change PINDO_SENDER to an approved sender ID, or leave it empty)"
         return False,f"SMS provider error {e.code}{hint}: {detail[:200]}"
     except Exception as e: return False,f"SMS sending failed: {str(e)[:200]}"
 def queue_status_notification(r):

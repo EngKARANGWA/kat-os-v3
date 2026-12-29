@@ -245,7 +245,7 @@ function SendSms() {
                     <b>{total}</b> recipient{total === 1 ? "" : "s"}: {picked.clients.size} client{picked.clients.size === 1 ? "" : "s"}
                     {d.full && `, ${picked.staff.size} staff, ${extra.length} other number${extra.length === 1 ? "" : "s"}`}
                     {duplicates > 0 && <div className="text-xs text-muted-foreground">{duplicates} repeated number{duplicates === 1 ? "" : "s"} will get it only once.</div>}
-                    {total > 0 && parts.parts > 0 && <div className="text-xs text-muted-foreground">About {total * parts.parts} SMS in total. Sender: {d.sender}</div>}
+                    {total > 0 && parts.parts > 0 && <div className="text-xs text-muted-foreground">About {total * parts.parts} SMS in total. Sender: {d.sender || "your Pindo default"}</div>}
                   </div>
                   <Button type="button" size="lg" disabled={!total || !message.trim() || !!busy} onClick={review}>
                     {busy === "checking" ? <LoaderCircle className="animate-spin" /> : <Send />}
